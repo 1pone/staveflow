@@ -28,7 +28,7 @@ jobs:
 
   lint:
     name: Lint
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 30
     env:
       # Pinned so that lints added by a newer Rust do not fail unrelated changes
