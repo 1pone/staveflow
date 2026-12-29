@@ -16,10 +16,23 @@ The interface is in English by default. Press `l` in the library to switch betwe
 
 ## Install and run
 
-Requires [Rust](https://rustup.rs) 1.89 or later. Only tested on macOS so far.
+On macOS 11 or later, with Apple silicon or Intel:
 
 ```bash
-cargo install --path .     # install to ~/.cargo/bin
+curl -LsSf https://github.com/1pone/staveflow/releases/latest/download/staveflow-installer.sh | sh
+```
+
+This downloads a ready-made binary to `~/.local/bin`; Rust is not needed. Run it again to update. You can also download the binaries from [Releases](https://github.com/1pone/staveflow/releases).
+
+To build from source instead, you need [Rust](https://rustup.rs) 1.89 or later. Linux and Windows are untested.
+
+```bash
+cargo install --git https://github.com/1pone/staveflow --locked
+```
+
+Then:
+
+```bash
 staveflow                  # open the library
 staveflow song.mid         # play a file directly
 staveflow free             # go straight to free play
@@ -89,6 +102,10 @@ Supported formats: `.mid`, `.midi`, `.musicxml`, `.xml` and `.mxl`. MuseScore an
 cargo test --release
 cargo run --release --example snapshot -- 4 /tmp/nocturne 3 231   # export staff PNGs and a WAV without a terminal
 ```
+
+### Releasing
+
+Update `version` in `Cargo.toml`, commit, then push a matching tag such as `v0.1.1`. GitHub Actions runs the tests on both Mac architectures, builds the binaries and publishes the release.
 
 ## Credits
 

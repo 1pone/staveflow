@@ -1,0 +1,5 @@
+# Inserted into release.yml by dist, so a failing test fails the build and nothing is published
+- name: Test
+  run: cargo test --release --locked
+- name: Test with a virtual MIDI keyboard
+  run: cargo test --release --locked --test midi_port -- --ignored

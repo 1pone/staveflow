@@ -16,10 +16,23 @@
 
 ## 安装与运行
 
-需要 [Rust](https://rustup.rs) 1.89 以上。目前只在 macOS 上测试过。
+macOS 11 及以上，Apple 芯片和 Intel 都可以：
 
 ```bash
-cargo install --path .     # 安装到 ~/.cargo/bin
+curl -LsSf https://github.com/1pone/staveflow/releases/latest/download/staveflow-installer.sh | sh
+```
+
+这会把编译好的程序下载到 `~/.local/bin`，不需要安装 Rust；再运行一次就是更新。也可以在 [Releases](https://github.com/1pone/staveflow/releases) 页面手动下载。
+
+也可以从源码编译，需要 [Rust](https://rustup.rs) 1.89 以上。Linux 和 Windows 尚未测试。
+
+```bash
+cargo install --git https://github.com/1pone/staveflow --locked
+```
+
+然后运行：
+
+```bash
 staveflow                  # 打开曲库
 staveflow 曲子.mid         # 直接演奏一个文件
 staveflow free             # 直接进入自由演奏
@@ -89,6 +102,10 @@ macOS 上存放在 `~/Library/Application Support/staveflow/scores/`（可用环
 cargo test --release
 cargo run --release --example snapshot -- 4 /tmp/nocturne 3 231   # 不开终端，导出谱面 PNG 和 WAV
 ```
+
+### 发布新版本
+
+修改 `Cargo.toml` 里的 `version` 并提交，再推送对应的标签，例如 `v0.1.1`。GitHub Actions 会在两种架构的 Mac 上跑测试、编译，然后发布。
 
 ## 素材来源
 

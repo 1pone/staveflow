@@ -35,3 +35,8 @@ lto = "thin"
 # 调试构建里也让依赖跑优化，否则软件光栅化和合成器会卡
 [profile.dev.package."*"]
 opt-level = 3
+
+# The profile that 'dist' will build with
+[profile.dist]
+inherits = "release"
+lto = "thin"
