@@ -161,6 +161,17 @@ fn builtins_are_sane() {
 }
 
 #[test]
+fn utf16_scores_decode() {
+    let text = "<a>钢琴</a>";
+    let le = text.encode_utf16().flat_map(u16::to_le_bytes);
+    let be = text.encode_utf16().flat_map(u16::to_be_bytes);
+    let le: Vec<u8> = [0xFF, 0xFE].into_iter().chain(le).collect();
+    let be: Vec<u8> = [0xFE, 0xFF].into_iter().chain(be).collect();
+    assert_eq!(staveflow::import_xml::decode(&le).unwrap(), text);
+    assert_eq!(staveflow::import_xml::decode(&be).unwrap(), text);
+}
+
+#[test]
 fn ties_merge_into_one_sound() {
     let xml = r#"<score-partwise><part-list/><part id="P1">
       <measure number="1"><attributes><divisions>1</divisions><key><fifths>1</fifths></key></attributes>

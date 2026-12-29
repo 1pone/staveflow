@@ -30,8 +30,12 @@ jobs:
     name: Lint
     runs-on: macos-15
     timeout-minutes: 30
+    env:
+      # Pinned so that lints added by a newer Rust do not fail unrelated changes
+      RUSTUP_TOOLCHAIN: 1.100.1
     steps:
       - uses: actions/checkout@v7
+      - run: rustup toolchain install $RUSTUP_TOOLCHAIN --profile minimal -c clippy -c rustfmt
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
