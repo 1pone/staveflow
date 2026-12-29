@@ -1,0 +1,272 @@
+use anyhow::{Context, Result, bail};
+use crossterm::{
+    event::{
+        self, DisableBracketedPaste, DisableFocusChange, EnableBracketedPaste, EnableFocusChange,
+        KeyboardEnhancementFlags as Flags, PopKeyboardEnhancementFlags,
+        PushKeyboardEnhancementFlags,
+    },
+    execute, queue,
+    terminal::{
+        self, BeginSynchronizedUpdate, EndSynchronizedUpdate, EnterAlternateScreen,
+        LeaveAlternateScreen,
+    },
+};
+use ratatui::{Terminal, backend::CrosstermBackend};
+use staveflow::lang::{self, tr};
+use staveflow::{app::App, audio, gfx, library, midi_in, t};
+use std::io::{self, IsTerminal, Write};
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+const HELP: &str = "\
+Staveflow — piano scores in the terminal: scrolling staff, waterfall and keyboard
+
+Usage:
+  staveflow                    open the library
+  staveflow <file>             play a score without adding it to the library
+  staveflow free               go straight to free play
+  staveflow import <file>...   import files into the library
+  staveflow list               list the library
+
+Options:
+  --graphics auto|image|text   how to draw the score (default: auto-detect)
+  --soundfont <file.sf2>       use another soundfont
+  --lang en|zh                 interface language for this run (press l in the library to switch and remember)
+  -h, --help / -V, --version
+
+Formats: .mid .midi .musicxml .xml .mxl
+";
+
+const HELP_ZH: &str = "\
+Staveflow — 终端里的钢琴谱：滚动五线谱 + 瀑布图 + 琴键
+
+用法：
+  staveflow                    打开曲库
+  staveflow <文件>             直接演奏一个乐谱（不存入曲库）
+  staveflow free               直接进入自由演奏
+  staveflow import <文件>...   导入到曲库
+  staveflow list               列出曲库
+
+选项：
+  --graphics auto|image|text   谱面显示方式，默认自动检测
+  --soundfont <文件.sf2>       换用其他音色库
+  --lang en|zh                 本次使用的界面语言（曲库里按 l 切换并记住）
+  -h, --help / -V, --version
+
+支持格式：.mid .midi .musicxml .xml .mxl
+";
+
+fn main() -> Result<()> {
+    if let Ok(h) = library::home() {
+        lang::load(&h);
+    }
+    let mut args = std::env::args().skip(1);
+    let mut help = false;
+    let (mut rest, mut graphics, mut sf2) = (vec![], "auto".to_string(), None);
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "-h" | "--help" => help = true,
+            "--lang" => {
+                if !args.next().is_some_and(|l| lang::set(&l)) {
+                    bail!(tr("--lang must be en or zh", "--lang 只能是 en 或 zh"));
+                }
+            }
+            "-V" | "--version" => {
+                println!("staveflow {}", env!("CARGO_PKG_VERSION"));
+                return Ok(());
+            }
+            "--graphics" => {
+                graphics = args
+                    .next()
+                    .context(tr("--graphics needs a value", "--graphics 缺少参数"))?
+            }
+            "--soundfont" => {
+                sf2 = Some(
+                    args.next()
+                        .context(tr("--soundfont needs a file", "--soundfont 缺少参数"))?,
+                )
+            }
+            s if s.starts_with("--") => bail!(t!(
+                "Unknown option {s}; see --help",
+                "不认识的选项 {s}，用 --help 查看用法"
+            )),
+            _ => rest.push(a),
+        }
+    }
+    if help {
+        print!("{}", tr(HELP, HELP_ZH));
+        return Ok(());
+    }
+    if !["auto", "image", "text"].contains(&graphics.as_str()) {
+        bail!(tr(
+            "--graphics must be auto, image or text",
+            "--graphics 只能是 auto、image 或 text"
+        ));
+    }
+    let mut lib = library::Library::open(None)?;
+    match rest.first().map(String::as_str) {
+        Some("list") => {
+            for i in &lib.items {
+                println!(
+                    "{}\t{}\t{}",
+                    if i.path.is_some() {
+                        tr("Imported", "导入")
+                    } else {
+                        tr("Built-in", "内置")
+                    },
+                    i.title,
+                    i.composer
+                );
+            }
+            return Ok(());
+        }
+        Some("import") => {
+            if rest.len() < 2 {
+                bail!(tr(
+                    "Usage: staveflow import <file>...",
+                    "用法：staveflow import <文件>..."
+                ));
+            }
+            let mut failed = 0;
+            for f in &rest[1..] {
+                match lib.import(Path::new(f)) {
+                    Ok((i, new)) => {
+                        let title = &lib.items[i].title;
+                        println!(
+                            "{}",
+                            if new {
+                                t!("Imported “{title}”", "已导入《{title}》")
+                            } else {
+                                t!("Already in the library: “{title}”", "已存在《{title}》")
+                            }
+                        );
+                    }
+                    Err(e) => {
+                        failed += 1;
+                        eprintln!(
+                            "{}",
+                            t!("Could not import {f}: {e:#}", "导入失败 {f}：{e:#}")
+                        );
+                    }
+                }
+            }
+            if failed > 0 {
+                std::process::exit(1);
+            }
+            return Ok(());
+        }
+        _ => {}
+    }
+    let free = rest.first().is_some_and(|r| r == "free");
+    let direct = match rest.first().filter(|_| !free) {
+        Some(f) => Some(library::load_file(Path::new(f))?.1),
+        None => None,
+    };
+    if !io::stdout().is_terminal() || !io::stdin().is_terminal() {
+        bail!(tr(
+            "Staveflow must be run in an interactive terminal",
+            "需要在交互式终端里运行"
+        ));
+    }
+
+    let sf = audio::load_soundfont(sf2.as_deref())?;
+    let audio = audio::Audio::start(&sf)?;
+    let midi = midi_in::spawn(audio.tx.clone());
+
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |p| {
+        restore();
+        hook(p);
+    }));
+    terminal::enable_raw_mode()?;
+    let r = run(lib, audio, midi, &graphics, free, direct);
+    restore();
+    r
+}
+
+fn restore() {
+    // 退出时清掉残留图片
+    let _ = write!(io::stdout(), "\x1b_Ga=d,d=A,q=2;\x1b\\");
+    let _ = execute!(
+        io::stdout(),
+        PopKeyboardEnhancementFlags,
+        DisableFocusChange,
+        DisableBracketedPaste,
+        LeaveAlternateScreen,
+        crossterm::cursor::Show
+    );
+    let _ = terminal::disable_raw_mode();
+}
+
+fn run(
+    lib: library::Library,
+    audio: audio::Audio,
+    midi: std::sync::mpsc::Receiver<midi_in::MidiMsg>,
+    graphics: &str,
+    free: bool,
+    direct: Option<staveflow::score::Score>,
+) -> Result<()> {
+    let mode = match graphics {
+        "text" => gfx::Mode::Text,
+        "image" => gfx::Mode::Kitty,
+        _ => gfx::detect(),
+    };
+    let releases = terminal::supports_keyboard_enhancement().unwrap_or(false);
+    execute!(
+        io::stdout(),
+        EnterAlternateScreen,
+        EnableBracketedPaste,
+        EnableFocusChange
+    )?;
+    if releases {
+        execute!(
+            io::stdout(),
+            PushKeyboardEnhancementFlags(
+                Flags::DISAMBIGUATE_ESCAPE_CODES
+                    | Flags::REPORT_EVENT_TYPES
+                    | Flags::REPORT_ALL_KEYS_AS_ESCAPE_CODES
+            )
+        )?;
+    }
+    let mut term = Terminal::new(CrosstermBackend::new(io::BufWriter::with_capacity(
+        1 << 16,
+        io::stdout(),
+    )))?;
+    let mut app = App::new(lib, audio, midi, mode, releases);
+    if free {
+        app.open_free();
+    } else if let Some(s) = direct {
+        app.open_score(s);
+    }
+    let mut pacer = gfx::Pacer::default();
+    while !app.quit {
+        let t = Instant::now();
+        app.update();
+        let cell = terminal::window_size()
+            .ok()
+            .filter(|w| w.width > 0 && w.height > 0 && w.columns > 0 && w.rows > 0)
+            .map_or((10, 20), |w| (w.width / w.columns, w.height / w.rows));
+        queue!(io::stdout(), BeginSynchronizedUpdate)?;
+        term.draw(|f| app.draw(f, cell))?;
+        app.after_draw(&mut io::stdout())?;
+        execute!(io::stdout(), EndSynchronizedUpdate)?;
+        pacer.frame_done()?;
+        // 播放时上限 60 帧，实际由终端速度决定；空闲时只等事件
+        let frame = Duration::from_millis(if app.busy() { 16 } else { 100 });
+        if event::poll(frame.saturating_sub(t.elapsed()))? {
+            // 一次取完所有积压的按键，响应不受帧率影响
+            loop {
+                app.event(event::read()?);
+                if app.quit || !event::poll(Duration::ZERO)? {
+                    break;
+                }
+            }
+        }
+        // 事件提前唤醒时补足间隔，避免连按把帧率顶上去
+        if app.busy() {
+            std::thread::sleep(frame.saturating_sub(t.elapsed()));
+        }
+    }
+    pacer.finish();
+    Ok(())
+}

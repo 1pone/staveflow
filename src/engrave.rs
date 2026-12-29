@@ -1,0 +1,1362 @@
+//! 五线谱排版与绘制。
+//!
+//! 整首曲子排成一条无限长的横幅，坐标单位是「线间距」(space)；绘制时按播放位置横向平移。
+//! 每个小节内部匀速，小节之间的宽度按最密的音符决定，所以滚动既平稳又不会挤在一起。
+
+use crate::score::*;
+use std::collections::HashMap;
+use tiny_skia::{
+    Color, FillRule, Paint, Path, PathBuilder, Pixmap, PremultipliedColorU8, Rect, Stroke,
+    Transform,
+};
+
+const HEAD_W: f32 = 1.18;
+
+pub mod sym {
+    pub const BLACK: char = '\u{E0A4}';
+    pub const HALF: char = '\u{E0A3}';
+    pub const WHOLE: char = '\u{E0A2}';
+    pub const G: char = '\u{E050}';
+    pub const F: char = '\u{E062}';
+    pub const C: char = '\u{E05C}';
+    pub const DOT: char = '\u{E1E7}';
+    pub const BRACE: char = '\u{E000}';
+    pub const OTTAVA: char = '\u{E510}';
+}
+
+fn accidental_glyph(a: i32) -> char {
+    match a {
+        i32::MIN..=-2 => '\u{E264}',
+        -1 => '\u{E260}',
+        0 => '\u{E261}',
+        1 => '\u{E262}',
+        _ => '\u{E263}',
+    }
+}
+
+fn clef_glyph(c: Clef) -> (char, f32) {
+    match c {
+        Clef::G => (sym::G, 3.0),
+        Clef::F => (sym::F, 1.0),
+        Clef::Alto => (sym::C, 2.0),
+        Clef::Tenor => (sym::C, 1.0),
+    }
+}
+
+/// 某个图元属于哪次发声，用来跟随播放变色。
+#[derive(Clone, Copy, Debug)]
+pub struct Tint {
+    pub start: i64,
+    pub end: i64,
+    pub hand: u8,
+}
+
+#[derive(Clone, Debug)]
+enum Shape2 {
+    Glyph(char, f32, f32, f32),
+    /// 直线：x0 y0 x1 y1 粗细
+    Line(f32, f32, f32, f32, f32),
+    /// 符杠：左上 x y、右上 x y、厚度
+    Beam(f32, f32, f32, f32, f32),
+    /// 连音线：x0 x1 y 弧高（负数向上）
+    Tie(f32, f32, f32, f32),
+}
+
+#[derive(Clone, Debug)]
+struct Prim {
+    x: f32,
+    x1: f32,
+    s: Shape2,
+    tint: Option<Tint>,
+    faint: bool,
+}
+
+pub struct Theme {
+    pub bg: Option<[u8; 3]>,
+    pub staff: [u8; 3],
+    pub ink: [u8; 3],
+    pub hands: [[u8; 3]; 2],
+    pub done: [[u8; 3]; 2],
+    pub playhead: [u8; 3],
+}
+
+pub struct Engraving {
+    prims: Vec<Prim>,
+    max_w: f32,
+    anchors: Vec<(i64, f32)>,
+    measure_x: Vec<f32>,
+    /// 下谱表最上线的 y
+    pub bass_y: f32,
+    pub top: f32,
+    pub bottom: f32,
+    heads: Vec<(Clef, Clef, i32, (u32, u32))>,
+    starts: Vec<i64>,
+}
+
+fn staff_y(staff: u8, clef: Clef, step: i32, bass_y: f32) -> f32 {
+    (clef.top_step() - step) as f32 / 2.0 + if staff == 1 { bass_y } else { 0.0 }
+}
+
+/// 调号各记号在谱表上的 y。
+fn key_ys(key: i32, clef: Clef) -> Vec<f32> {
+    const SHARP: [i32; 7] = [38, 35, 39, 36, 33, 37, 34]; // F5 C5 G5 D5 A4 E5 B4
+    const FLAT: [i32; 7] = [34, 37, 33, 36, 32, 35, 31]; // B4 E5 A4 D5 G4 C5 F4
+    let shift = match clef {
+        Clef::G => 0,
+        Clef::F => 14,
+        Clef::Alto => 7,
+        Clef::Tenor => 7,
+    };
+    let list = if key > 0 { &SHARP } else { &FLAT };
+    list.iter()
+        .take(key.unsigned_abs() as usize)
+        .map(|s| (clef.top_step() - (s - shift)) as f32 / 2.0)
+        .collect()
+}
+
+struct Chord {
+    staff: u8,
+    voice: u16,
+    start: i64,
+    grace: u8,
+    notes: Vec<usize>,
+    x: f32,
+    up: bool,
+    /// 靠近符杆根部、梢部的音头 y
+    lo: f32,
+    hi: f32,
+}
+
+impl Engraving {
+    pub fn new(sc: &Score) -> Engraving {
+        // 每个音当时所用的谱号
+        let clef_at = |tick: i64, staff: u8| -> Clef {
+            let m = sc.measure_at(tick);
+            let ms = &sc.measures[m];
+            sc.clef_changes
+                .iter()
+                .rfind(|c| c.1 == staff && c.0 >= ms.start && c.0 <= tick)
+                .map_or(ms.clefs[staff as usize], |c| c.2)
+        };
+        let clefs: Vec<Clef> = sc.notes.iter().map(|n| clef_at(n.start, n.staff)).collect();
+        // 两行谱表之间按加线多少留空
+        let (mut treble_low, mut bass_high, mut top, mut bass_low) =
+            (5.0f32, -1.0f32, -2.0f32, 6.0f32);
+        for (n, &c) in sc.notes.iter().zip(&clefs) {
+            let y = staff_y(0, c, n.step, 0.0);
+            if n.staff == 0 {
+                treble_low = treble_low.max(y);
+                top = top.min(y - 1.0);
+            } else {
+                bass_high = bass_high.min(y);
+                bass_low = bass_low.max(y + 1.0);
+            }
+        }
+        let bass_y = (treble_low + 2.5 - bass_high).clamp(9.5, 13.5);
+        let y_of = |i: usize| staff_y(sc.notes[i].staff, clefs[i], sc.notes[i].step, bass_y);
+
+        let mut e = Engraving {
+            prims: vec![],
+            max_w: 0.0,
+            anchors: vec![],
+            measure_x: vec![],
+            bass_y,
+            top: (top - 1.0).max(-7.0),
+            bottom: (bass_y + bass_low + 1.0).min(bass_y + 11.0),
+            heads: sc
+                .measures
+                .iter()
+                .map(|m| (m.clefs[0], m.clefs[1], m.key, m.time))
+                .collect(),
+            starts: sc.measures.iter().map(|m| m.start).collect(),
+        };
+
+        // ---- 横向位置 ----
+        let mut x = 0.0f32;
+        let mut note_x = vec![0.0f32; sc.notes.len()];
+        let mut rest_x = vec![0.0f32; sc.rests.len()];
+        let mut clef_x = vec![];
+        let (mut ni, mut ri) = (0, 0);
+        let mut rests_sorted: Vec<usize> = (0..sc.rests.len()).collect();
+        rests_sorted.sort_by_key(|&i| sc.rests[i].start);
+        for (mi, m) in sc.measures.iter().enumerate() {
+            let end = m.start + m.len;
+            let n0 = ni;
+            while ni < sc.notes.len() && sc.notes[ni].start < end {
+                ni += 1;
+            }
+            let ns = n0..ni;
+            // 小节开头的预留：小节线、临时记号、倚音、换调换拍
+            let first_acc = ns
+                .clone()
+                .filter(|&i| sc.notes[i].start == m.start && sc.notes[i].accidental.is_some())
+                .count()
+                .min(3);
+            let first_grace = ns
+                .clone()
+                .filter(|&i| sc.notes[i].start == m.start)
+                .map(|i| sc.notes[i].grace)
+                .max()
+                .unwrap_or(0);
+            let mut lead = 1.5 + first_acc as f32 * 0.9 + f32::from(first_grace) * 1.1;
+            let prev = mi.checked_sub(1).map(|p| &sc.measures[p]);
+            let line_x = x;
+            let mut cx = x + 0.7;
+            if let Some(p) = prev {
+                if p.key != m.key {
+                    let (k, glyph) = if m.key == 0 {
+                        (p.key, accidental_glyph(0))
+                    } else {
+                        (m.key, accidental_glyph(m.key.signum()))
+                    };
+
+                    for st in 0..2u8 {
+                        for (i, y) in key_ys(k, m.clefs[st as usize]).into_iter().enumerate() {
+                            e.push(
+                                cx + i as f32 * 0.95,
+                                1.0,
+                                Shape2::Glyph(
+                                    glyph,
+                                    cx + i as f32 * 0.95,
+                                    y + if st == 1 { bass_y } else { 0.0 },
+                                    1.0,
+                                ),
+                                None,
+                            );
+                        }
+                    }
+                    cx += k.unsigned_abs() as f32 * 0.95 + 0.6;
+                }
+                if p.time != m.time {
+                    for st in 0..2 {
+                        e.time_sig(cx, if st == 1 { bass_y } else { 0.0 }, m.time);
+                    }
+                    cx += 2.4;
+                }
+                e.push(
+                    line_x,
+                    0.1,
+                    Shape2::Line(line_x, 0.0, line_x, bass_y + 4.0, 0.16),
+                    None,
+                );
+                for (i, ch) in m.number.chars().filter(|c| c.is_ascii_digit()).enumerate() {
+                    let g = char::from_u32(0xE880 + ch.to_digit(10).unwrap()).unwrap();
+                    e.push(
+                        line_x,
+                        1.0,
+                        Shape2::Glyph(g, line_x + 0.1 + i as f32 * 0.85, -1.3, 0.75),
+                        None,
+                    );
+                    e.prims.last_mut().unwrap().faint = true;
+                }
+            }
+            lead += cx - (line_x + 0.7);
+            let x0 = x + lead;
+            e.measure_x.push(x0);
+
+            // 本小节最小的起音间隔决定密度
+            let mut on: Vec<i64> = ns
+                .clone()
+                .filter(|&i| sc.notes[i].grace == 0)
+                .map(|i| sc.notes[i].start)
+                .collect();
+            let mut rs = vec![];
+            while ri < rests_sorted.len() && sc.rests[rests_sorted[ri]].start < end {
+                rs.push(rests_sorted[ri]);
+                on.push(sc.rests[rests_sorted[ri]].start);
+                ri += 1;
+            }
+            on.push(end);
+            on.sort();
+            on.dedup();
+            let has_acc = ns.clone().any(|i| sc.notes[i].accidental.is_some());
+            let min_gap = on
+                .windows(2)
+                .map(|w| w[1] - w[0])
+                .filter(|g| *g >= TPQ / 16)
+                .min()
+                .unwrap_or(TPQ) as f32
+                / TPQ as f32;
+            let ppq = (if has_acc { 3.2 } else { 2.3 } / min_gap).clamp(4.5, 26.0) / TPQ as f32;
+            let xt = |t: i64| x0 + (t - m.start) as f32 * ppq;
+            for i in ns.clone() {
+                note_x[i] = xt(sc.notes[i].start)
+                    - f32::from(sc.notes[i].grace) * 1.15
+                    - if sc.notes[i].grace > 0 { 0.5 } else { 0.0 };
+            }
+            for &r in &rs {
+                rest_x[r] = if sc.rests[r].full_measure {
+                    x0 + m.len as f32 * ppq / 2.0 - 0.5
+                } else {
+                    xt(sc.rests[r].start)
+                };
+            }
+            for t in &on[..on.len() - 1] {
+                e.anchors.push((*t, xt(*t)));
+            }
+            if on.first() != Some(&m.start) {
+                e.anchors.push((m.start, x0));
+            }
+            for c in sc
+                .clef_changes
+                .iter()
+                .filter(|c| c.0 >= m.start && c.0 < end)
+            {
+                clef_x.push((xt(c.0) - 2.6, c.1, c.2));
+            }
+            x = x0 + m.len as f32 * ppq + 0.3;
+        }
+        e.anchors.push((sc.end_tick(), x));
+        e.anchors.sort_by_key(|a| a.0);
+        // 终止线
+        e.push(x, 1.0, Shape2::Line(x, 0.0, x, bass_y + 4.0, 0.16), None);
+        e.push(
+            x,
+            1.0,
+            Shape2::Line(x + 0.6, 0.0, x + 0.6, bass_y + 4.0, 0.5),
+            None,
+        );
+        for (cx, st, c) in clef_x {
+            let (g, y) = clef_glyph(c);
+            e.push(
+                cx,
+                2.0,
+                Shape2::Glyph(g, cx, y + if st == 1 { bass_y } else { 0.0 }, 0.75),
+                None,
+            );
+        }
+
+        // ---- 发声区间，用于变色 ----
+        let mut sounding: HashMap<(u8, u8), Vec<(i64, i64)>> = HashMap::new();
+        for p in &sc.play {
+            sounding
+                .entry((p.hand, p.midi))
+                .or_default()
+                .push((p.start, p.end));
+        }
+        let tint = |i: usize| {
+            let n = &sc.notes[i];
+            // 导入的 MIDI 量化后与实际起音略有差别，取最近的
+            let (start, end) = sounding
+                .get(&(n.staff, n.midi))
+                .and_then(|v| {
+                    let k = v.partition_point(|s| s.0 <= n.start);
+                    [k.checked_sub(1), Some(k)]
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|k| v.get(k))
+                        .min_by_key(|s| (s.0 - n.start).abs())
+                        .copied()
+                })
+                .filter(|s| (s.0 - n.start).abs() < TPQ / 3)
+                .unwrap_or((n.start, n.start + n.dur));
+            // 延音线后半的音头，变色时间跟着自己的位置
+            if n.tie_stop {
+                Tint {
+                    start: n.start,
+                    end: n.start + n.dur,
+                    hand: n.staff,
+                }
+            } else {
+                Tint {
+                    start,
+                    end,
+                    hand: n.staff,
+                }
+            }
+        };
+
+        // ---- 和弦 ----
+        let mut map: HashMap<(i64, u8, u8, u16), usize> = HashMap::new();
+        let mut chords: Vec<Chord> = vec![];
+        for (i, n) in sc.notes.iter().enumerate() {
+            let k = (n.start, n.grace, n.staff, n.voice);
+            let c = *map.entry(k).or_insert_with(|| {
+                chords.push(Chord {
+                    staff: n.staff,
+                    voice: n.voice,
+                    start: n.start,
+                    grace: n.grace,
+                    notes: vec![],
+                    x: note_x[i],
+                    up: true,
+                    lo: 0.0,
+                    hi: 0.0,
+                });
+                chords.len() - 1
+            });
+            chords[c].notes.push(i);
+        }
+        for c in &mut chords {
+            c.notes.sort_by_key(|&i| sc.notes[i].step);
+            c.lo = y_of(c.notes[0]);
+            c.hi = y_of(*c.notes.last().unwrap());
+            let mid = if c.staff == 1 { bass_y + 2.0 } else { 2.0 };
+            c.up = c.grace > 0
+                || c.notes
+                    .iter()
+                    .find_map(|&i| sc.notes[i].stem_up)
+                    .unwrap_or((c.lo + c.hi) / 2.0 > mid);
+        }
+        // 两声部相差二度时，把朝下的声部错开
+        let ups: HashMap<(i64, u8), f32> = chords
+            .iter()
+            .filter(|c| c.up && c.grace == 0)
+            .map(|c| ((c.start, c.staff), c.lo))
+            .collect();
+        let shifted: Vec<bool> = chords
+            .iter()
+            .map(|c| {
+                !c.up
+                    && ups
+                        .get(&(c.start, c.staff))
+                        .is_some_and(|lo| (c.hi - lo).abs() < 0.75 && (c.hi - lo).abs() > 0.1)
+            })
+            .collect();
+        for (c, s) in chords.iter_mut().zip(shifted) {
+            if s {
+                c.x += HEAD_W;
+            }
+        }
+
+        // ---- 音头、加线、附点、临时记号 ----
+        let mut acc_cols: HashMap<(i64, u8, u8), Vec<Vec<f32>>> = HashMap::new();
+        for c in &chords {
+            let sc_ = if c.grace > 0 { 0.62 } else { 1.0 };
+            let w = HEAD_W * sc_;
+            let left = c.x - w / 2.0;
+            let staff0 = if c.staff == 1 { bass_y } else { 0.0 };
+            let order: Vec<usize> = if c.up {
+                c.notes.clone()
+            } else {
+                c.notes.iter().rev().cloned().collect()
+            };
+            let left_disp = !c.up
+                && order
+                    .windows(2)
+                    .any(|p| (sc.notes[p[0]].step - sc.notes[p[1]].step).abs() == 1);
+            let (mut prev, mut prev_off) = (i32::MIN / 2, false);
+            for i in order {
+                let n = &sc.notes[i];
+                let y = y_of(i);
+                let off = (n.step - prev).abs() == 1 && !prev_off;
+                (prev, prev_off) = (n.step, off);
+                let hx = left
+                    + if off {
+                        if c.up { w - 0.1 } else { 0.1 - w }
+                    } else {
+                        0.0
+                    };
+                let g = match n.shape.base {
+                    0 => sym::WHOLE,
+                    1 => sym::HALF,
+                    _ => sym::BLACK,
+                };
+                let t = Some(tint(i));
+                e.push(hx, w, Shape2::Glyph(g, hx, y, sc_), t);
+                let rel = y - staff0;
+                let ledger = |e: &mut Engraving, l: f32| {
+                    e.push(
+                        hx - 0.35,
+                        w,
+                        Shape2::Line(hx - 0.35, staff0 + l, hx + w + 0.35, staff0 + l, 0.14),
+                        None,
+                    )
+                };
+                let mut l = -1.0;
+                while l >= rel - 0.1 {
+                    ledger(&mut e, l);
+                    l -= 1.0;
+                }
+                let mut l = 5.0;
+                while l <= rel + 0.1 {
+                    ledger(&mut e, l);
+                    l += 1.0;
+                }
+                let dy = if (rel - rel.round()).abs() < 0.1 {
+                    y - 0.5
+                } else {
+                    y
+                };
+                for d in 0..n.shape.dots {
+                    let dx =
+                        left + w + 0.35 + f32::from(d) * 0.55 + if off && c.up { w } else { 0.0 };
+                    e.push(dx, 0.4, Shape2::Glyph(sym::DOT, dx, dy, sc_), t);
+                }
+                if let Some(a) = n.accidental {
+                    let cols = acc_cols.entry((c.start, c.staff, c.grace)).or_default();
+                    let k = cols
+                        .iter()
+                        .position(|col| col.iter().all(|p| (p - y).abs() >= 2.8))
+                        .unwrap_or(cols.len());
+                    if k == cols.len() {
+                        cols.push(vec![]);
+                    }
+                    cols[k].push(y);
+                    let ax = left - (1.15 + k as f32 * 1.0) * sc_ - if left_disp { w } else { 0.0 };
+                    e.push(ax, 1.0, Shape2::Glyph(accidental_glyph(a), ax, y, sc_), t);
+                }
+            }
+        }
+
+        // ---- 符杆、符尾、符杠 ----
+        let mut groups: Vec<Vec<usize>> = vec![];
+        let mut open: HashMap<(u16, bool), usize> = HashMap::new();
+        for (ci, c) in chords.iter().enumerate() {
+            let key = (c.voice, c.grace > 0);
+            match sc.notes[c.notes[0]].beam {
+                Beam::Begin => {
+                    open.insert(key, groups.len());
+                    groups.push(vec![ci]);
+                }
+                Beam::Continue => {
+                    if let Some(&g) = open.get(&key) {
+                        groups[g].push(ci);
+                    }
+                }
+                Beam::End => {
+                    if let Some(g) = open.remove(&key) {
+                        groups[g].push(ci);
+                    }
+                }
+                Beam::None => {}
+            }
+        }
+        groups.retain(|g| g.len() >= 2);
+        let mut beamed = vec![false; chords.len()];
+        for g in &groups {
+            for &c in g {
+                beamed[c] = true;
+            }
+            e.beam_group(sc, &mut chords, g, &tint);
+        }
+        for (c, _) in chords.iter().zip(&beamed).filter(|(_, b)| !**b) {
+            let base = sc.notes[c.notes[0]].shape.base;
+            if base == 0 {
+                continue;
+            }
+            let s = if c.grace > 0 { 0.62 } else { 1.0 };
+            let t = Some(tint(c.notes[0]));
+            let mid = if c.staff == 1 { bass_y + 2.0 } else { 2.0 };
+            let extra = f32::from(base.saturating_sub(4)) * 0.75;
+            let (sx, y0, mut y1) = if c.up {
+                (
+                    c.x + (HEAD_W / 2.0 - 0.06) * s,
+                    c.lo - 0.17 * s,
+                    c.hi - (3.5 + extra) * s,
+                )
+            } else {
+                (
+                    c.x - (HEAD_W / 2.0 - 0.06) * s,
+                    c.hi + 0.17 * s,
+                    c.lo + (3.5 + extra) * s,
+                )
+            };
+            // 加线很多的音，符杆至少伸到中线
+            if c.grace == 0 {
+                y1 = if c.up { y1.min(mid) } else { y1.max(mid) };
+            }
+            e.push(sx, 0.2, Shape2::Line(sx, y0, sx, y1, 0.12), t);
+            if base >= 3 {
+                let k = u32::from(base.min(7) - 3) * 2 + !c.up as u32;
+                e.push(
+                    sx,
+                    1.2,
+                    Shape2::Glyph(char::from_u32(0xE240 + k).unwrap(), sx - 0.06, y1, s),
+                    t,
+                );
+            }
+        }
+
+        // ---- 连音线 ----
+        let mut by_pos: HashMap<(i64, u8, i32), f32> = HashMap::new();
+        for c in &chords {
+            for &i in &c.notes {
+                if sc.notes[i].tie_stop {
+                    by_pos.insert((c.start, c.staff, sc.notes[i].step), c.x);
+                }
+            }
+        }
+        for c in &chords {
+            for (k, &i) in c.notes.iter().enumerate() {
+                let n = &sc.notes[i];
+                if !n.tie_start {
+                    continue;
+                }
+                if let Some(&x1) = by_pos.get(&(n.start + n.dur, n.staff, n.step)) {
+                    // 和弦里外侧音朝外弯
+                    let up = if c.notes.len() > 1 {
+                        k >= c.notes.len() / 2
+                    } else {
+                        !c.up
+                    };
+                    let d = if up { -1.0 } else { 1.0 };
+                    let (a, b) = (c.x + 0.5, x1 - 0.5);
+                    if b > a {
+                        e.push(
+                            a,
+                            b - a,
+                            Shape2::Tie(
+                                a,
+                                b,
+                                y_of(i) + d * 0.6,
+                                d * (0.5 + (b - a) * 0.05).min(1.3),
+                            ),
+                            Some(tint(i)),
+                        );
+                    }
+                }
+            }
+        }
+
+        // ---- 连音数字：每组写一次 ----
+        for g in &groups {
+            let n = &sc.notes[chords[g[0]].notes[0]];
+            if let Some(t) = n.tuplet.filter(|t| *t < 100) {
+                let a = &chords[g[0]];
+                let b = &chords[*g.last().unwrap()];
+                // 开头几小节之后省略，和印刷乐谱的习惯一致
+                if sc.measure_at(n.start) < 2 || t != 3 {
+                    let y = if a.up {
+                        a.hi.min(b.hi) - 4.6
+                    } else {
+                        a.lo.max(b.lo) + 5.4
+                    };
+                    let s = t.to_string();
+                    let cx = (a.x + b.x) / 2.0 - s.len() as f32 * 0.5;
+                    for (i, ch) in s.chars().enumerate() {
+                        e.push(
+                            cx,
+                            1.0,
+                            Shape2::Glyph(
+                                char::from_u32(0xE880 + ch.to_digit(10).unwrap()).unwrap(),
+                                cx + i as f32,
+                                y,
+                                0.9,
+                            ),
+                            None,
+                        );
+                    }
+                }
+            }
+        }
+
+        // ---- 休止符 ----
+        for (i, r) in sc.rests.iter().enumerate() {
+            let y0 = if r.staff == 1 { bass_y } else { 0.0 };
+            let y = y0
+                + if r.full_measure || r.shape.base == 0 {
+                    1.0
+                } else {
+                    2.0
+                };
+            // 同一谱表另一声部有音时，休止符让开
+            let busy = |up: bool| {
+                ups.contains_key(&(r.start, r.staff)) == up
+                    && chords
+                        .iter()
+                        .any(|c| c.start == r.start && c.staff == r.staff && c.voice != r.voice)
+            };
+            let y = if r.full_measure {
+                y
+            } else if busy(true) {
+                y + 2.0
+            } else if busy(false) {
+                y - 2.0
+            } else {
+                y
+            };
+            let base = if r.full_measure {
+                0
+            } else {
+                r.shape.base.min(7)
+            };
+            let g = char::from_u32(0xE4E3 + u32::from(base)).unwrap();
+            let x = rest_x[i] - 0.5;
+            e.push(x, 1.2, Shape2::Glyph(g, x, y, 1.0), None);
+            for d in 0..if r.full_measure { 0 } else { r.shape.dots } {
+                e.push(
+                    x,
+                    1.8,
+                    Shape2::Glyph(sym::DOT, x + 1.4 + f32::from(d) * 0.5, y - 0.5, 1.0),
+                    None,
+                );
+            }
+        }
+
+        // ---- 八度记号 ----
+        for st in 0..2u8 {
+            let mut run: Option<(i8, f32, f32, f32)> = None;
+            let flush = |e: &mut Engraving, r: Option<(i8, f32, f32, f32)>| {
+                if let Some((o, a, b, y)) = r {
+                    e.push(
+                        a,
+                        2.0,
+                        Shape2::Glyph(sym::OTTAVA, a - 0.6, y + 0.6, 0.8),
+                        None,
+                    );
+                    let mut x = a + 1.2;
+                    while x < b + 0.6 {
+                        e.push(
+                            x,
+                            0.5,
+                            Shape2::Line(x, y, (x + 0.5).min(b + 0.8), y, 0.1),
+                            None,
+                        );
+                        x += 1.0;
+                    }
+                    e.push(
+                        b,
+                        1.0,
+                        Shape2::Line(b + 0.8, y, b + 0.8, y + f32::from(o.signum()) * 0.7, 0.1),
+                        None,
+                    );
+                }
+            };
+            for c in chords.iter().filter(|c| c.staff == st) {
+                let o = sc.notes[c.notes[0]].ottava;
+                let y0 = if st == 1 { bass_y } else { 0.0 };
+                let y = if o > 0 {
+                    (c.hi - 4.4).min(y0 - 2.0)
+                } else {
+                    (c.lo + 4.4).max(y0 + 6.0)
+                };
+                match &mut run {
+                    Some(r) if r.0 == o => {
+                        r.2 = c.x;
+                        r.3 = if o > 0 { r.3.min(y) } else { r.3.max(y) };
+                    }
+                    _ => {
+                        flush(&mut e, run.take());
+                        if o != 0 {
+                            run = Some((o, c.x, c.x, y));
+                        }
+                    }
+                }
+            }
+            flush(&mut e, run);
+        }
+        e.finish();
+        e
+    }
+
+    fn finish(&mut self) {
+        self.prims.sort_by(|a, b| a.x.total_cmp(&b.x));
+        self.max_w = self.prims.iter().map(|p| p.x1 - p.x).fold(0.0, f32::max);
+    }
+
+    fn push(&mut self, x: f32, w: f32, s: Shape2, tint: Option<Tint>) {
+        self.prims.push(Prim {
+            x: x - 0.5,
+            x1: x + w + 0.5,
+            s,
+            tint,
+            faint: false,
+        });
+    }
+
+    fn time_sig(&mut self, x: f32, y0: f32, t: (u32, u32)) {
+        for (v, y) in [(t.0, 1.0), (t.1, 3.0)] {
+            let s = v.to_string();
+            let x = x + (2 - s.len().min(2)) as f32 * 0.45;
+            for (i, ch) in s.chars().enumerate() {
+                let g = char::from_u32(0xE080 + ch.to_digit(10).unwrap()).unwrap();
+                self.push(
+                    x,
+                    2.0,
+                    Shape2::Glyph(g, x + i as f32 * 1.4, y0 + y, 1.0),
+                    None,
+                );
+            }
+        }
+    }
+
+    fn beam_group(
+        &mut self,
+        sc: &Score,
+        chords: &mut [Chord],
+        g: &[usize],
+        tint: &dyn Fn(usize) -> Tint,
+    ) {
+        let grace = chords[g[0]].grace > 0;
+        let s = if grace { 0.62 } else { 1.0 };
+        let cross = g.iter().any(|&c| chords[c].staff != chords[g[0]].staff);
+        // 同一谱表的符杠组统一朝向；跨谱表的由符杠位置决定
+        let ups = g.iter().filter(|&&c| chords[c].up).count();
+        let explicit = g
+            .iter()
+            .any(|&c| sc.notes[chords[c].notes[0]].stem_up.is_some());
+        let mixed = cross || (explicit && ups != 0 && ups != g.len());
+        if !mixed {
+            let up = if explicit || grace {
+                ups * 2 >= g.len()
+            } else {
+                let mid = if chords[g[0]].staff == 1 {
+                    self.bass_y + 2.0
+                } else {
+                    2.0
+                };
+                g.iter()
+                    .map(|&c| (chords[c].lo + chords[c].hi) / 2.0 - mid)
+                    .sum::<f32>()
+                    >= 0.0
+            };
+            for &c in g {
+                chords[c].up = up;
+            }
+        }
+        let (a, b) = (g[0], *g.last().unwrap());
+        let sx =
+            |c: &Chord, up: bool| c.x + (HEAD_W / 2.0 - 0.06) * s * if up { 1.0 } else { -1.0 };
+        let (xa, xb) = (chords[a].x, chords[b].x);
+        let tip = |c: &Chord| if c.up { c.hi } else { c.lo };
+        let slope = if xb - xa > 0.1 {
+            ((tip(&chords[b]) - tip(&chords[a])) * 0.5).clamp(-1.0, 1.0) / (xb - xa)
+        } else {
+            0.0
+        };
+        let levels: Vec<u8> = g
+            .iter()
+            .map(|&c| {
+                sc.notes[chords[c].notes[0]]
+                    .shape
+                    .base
+                    .saturating_sub(2)
+                    .clamp(1, 5)
+            })
+            .collect();
+        let maxl = f32::from(*levels.iter().max().unwrap());
+        let len = (3.0 + (maxl - 1.0) * 0.5) * s;
+        let y0 = if mixed {
+            // 上下两组音之间的中点
+            let lo_up = g
+                .iter()
+                .filter(|&&c| chords[c].up)
+                .map(|&c| chords[c].hi - slope * (chords[c].x - xa))
+                .fold(f32::MAX, f32::min);
+            let hi_dn = g
+                .iter()
+                .filter(|&&c| !chords[c].up)
+                .map(|&c| chords[c].lo - slope * (chords[c].x - xa))
+                .fold(f32::MIN, f32::max);
+            if lo_up == f32::MAX {
+                hi_dn + len
+            } else if hi_dn == f32::MIN {
+                lo_up - len
+            } else {
+                (lo_up + hi_dn) / 2.0
+            }
+        } else if chords[a].up {
+            g.iter()
+                .map(|&c| chords[c].hi - len - slope * (chords[c].x - xa))
+                .fold(f32::MAX, f32::min)
+        } else {
+            g.iter()
+                .map(|&c| chords[c].lo + len - slope * (chords[c].x - xa))
+                .fold(f32::MIN, f32::max)
+        };
+        let up0 = chords[a].up;
+        let line = |x: f32| y0 + slope * (x - xa);
+        for &c in g {
+            let ch = &chords[c];
+            // 跨谱表时符杆方向看音头在符杠哪一边
+            let up = if mixed {
+                (ch.lo + ch.hi) / 2.0 > line(ch.x)
+            } else {
+                ch.up
+            };
+            let x = sx(ch, up);
+            let from = if up {
+                ch.lo - 0.17 * s
+            } else {
+                ch.hi + 0.17 * s
+            };
+            self.push(
+                x,
+                0.2,
+                Shape2::Line(x, from, x, line(x), 0.12),
+                Some(tint(ch.notes[0])),
+            );
+        }
+        let dir = if up0 { 1.0 } else { -1.0 };
+        let th = 0.5 * s;
+        for l in 0..levels.iter().copied().max().unwrap() {
+            let dy = f32::from(l) * 0.75 * s * dir;
+            for k in 0..g.len() {
+                if levels[k] <= l {
+                    continue;
+                }
+                let ca = &chords[g[k]];
+                let x0 = sx(ca, ca.up);
+                let next = k + 1 < g.len() && levels[k + 1] > l;
+                let prev = k > 0 && levels[k - 1] > l;
+                let x1 = if next {
+                    let cb = &chords[g[k + 1]];
+                    sx(cb, cb.up)
+                } else if !prev {
+                    // 单独的短杠朝向组内相邻音
+                    if k > 0 { x0 - 1.1 * s } else { x0 + 1.1 * s }
+                } else {
+                    continue;
+                };
+                let (p, q) = if x0 < x1 { (x0, x1) } else { (x1, x0) };
+                let off = if up0 { 0.0 } else { -th };
+                self.push(
+                    p,
+                    q - p,
+                    Shape2::Beam(
+                        p - 0.06,
+                        line(p) + dy + off,
+                        q + 0.06,
+                        line(q) + dy + off,
+                        th,
+                    ),
+                    Some(tint(ca.notes[0])),
+                );
+            }
+        }
+    }
+
+    /// 播放位置对应的横坐标。
+    pub fn x_at(&self, tick: f64) -> f32 {
+        let i = self.anchors.partition_point(|a| a.0 as f64 <= tick);
+        if i == 0 {
+            return self.anchors[0].1 + (tick - self.anchors[0].0 as f64) as f32 / TPQ as f32 * 5.0;
+        }
+        let (t0, x0) = self.anchors[i - 1];
+        match self.anchors.get(i) {
+            Some(&(t1, x1)) if t1 > t0 => {
+                x0 + (x1 - x0) * ((tick - t0 as f64) / (t1 - t0) as f64) as f32
+            }
+            _ => x0,
+        }
+    }
+
+    /// 总高度（线间距）。
+    pub fn height(&self) -> f32 {
+        self.bottom - self.top
+    }
+
+    pub fn draw(&self, font: &MusicFont, pm: &mut Pixmap, tick: f64, playhead: f32, th: &Theme) {
+        let mut c = Canvas::begin(font, pm, self.top, self.height(), th);
+        let (w, sp) = (c.w, c.sp);
+        c.staff_lines(self.bass_y, th.staff);
+        let cur = self.x_at(tick);
+        let ox = w * playhead - cur * sp;
+        let m = self
+            .starts
+            .partition_point(|s| *s as f64 <= tick)
+            .saturating_sub(1);
+        let (g, f, key, time) = self.heads[m];
+        let head_w = 4.6 + key.unsigned_abs() as f32 * 0.95 + 2.6;
+
+        let (x0, x1) = ((head_w * sp - ox) / sp - 1.0, (w - ox) / sp);
+        let from = self.prims.partition_point(|p| p.x < x0 - self.max_w);
+        // 播放线先画，音符压在上面
+        c.rect(
+            w * playhead - (0.06 * sp).max(0.5),
+            0.0,
+            (0.12 * sp).max(1.0),
+            c.h,
+            th.playhead,
+        );
+        for p in self.prims[from..]
+            .iter()
+            .take_while(|p| p.x < x1)
+            .filter(|p| p.x1 > x0)
+        {
+            let col = match p.tint {
+                Some(t) if tick >= t.start as f64 => {
+                    if tick < t.end as f64 {
+                        th.hands[t.hand as usize & 1]
+                    } else {
+                        th.done[t.hand as usize & 1]
+                    }
+                }
+                _ if p.faint => th.staff,
+                _ => th.ink,
+            };
+            c.prim(p, ox, col);
+        }
+        // 左侧固定的谱号、调号、拍号
+        c.header_bg(head_w * sp, self.bass_y, th);
+        for (st, clef) in [g, f].into_iter().enumerate() {
+            let y0 = if st == 1 { self.bass_y } else { 0.0 };
+            let (gl, y) = clef_glyph(clef);
+            c.glyph(gl, 1.4 * sp, y0 + y, 1.0, th.ink);
+            for (i, y) in key_ys(key, clef).into_iter().enumerate() {
+                c.glyph(
+                    accidental_glyph(key.signum()),
+                    (4.5 + i as f32 * 0.95) * sp,
+                    y0 + y,
+                    1.0,
+                    th.ink,
+                );
+            }
+            let tx = 4.9 + key.unsigned_abs() as f32 * 0.95;
+            for (v, y) in [(time.0, 1.0), (time.1, 3.0)] {
+                let s = v.to_string();
+                for (i, ch) in s.chars().enumerate() {
+                    let x = tx + i as f32 * 1.2 + if s.len() == 1 { 0.3 } else { -0.2 };
+                    c.glyph(
+                        char::from_u32(0xE080 + ch.to_digit(10).unwrap()).unwrap(),
+                        x * sp,
+                        y0 + y,
+                        1.0,
+                        th.ink,
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// 自由演奏时谱面上的一个音，时间单位为秒。
+#[derive(Clone, Copy, Debug)]
+pub struct LiveNote {
+    pub midi: u8,
+    pub on: f64,
+    pub off: Option<f64>,
+}
+
+/// 自由演奏：不猜节奏，只按时间先后把弹过的音写到大谱表上。
+pub fn draw_live(
+    font: &MusicFont,
+    pm: &mut Pixmap,
+    notes: &[LiveNote],
+    now: f64,
+    playhead: f32,
+    th: &Theme,
+) {
+    let bass_y = 9.0;
+    let (mut top, mut bottom) = (-4.0f32, bass_y + 8.0);
+    let pos = |m: u8| {
+        let (step, alter) = spell(m, 0);
+        let staff = (m < 60) as u8;
+        let clef = if staff == 1 { Clef::F } else { Clef::G };
+        (staff, staff_y(staff, clef, step, bass_y), alter)
+    };
+    for n in notes {
+        let y = pos(n.midi).1;
+        top = top.min(y - 1.5).max(-9.0);
+        bottom = bottom.max(y + 1.5).min(bass_y + 14.0);
+    }
+    let mut c = Canvas::begin(font, pm, top, bottom - top, th);
+    let (w, sp) = (c.w, c.sp);
+    c.staff_lines(bass_y, th.staff);
+    let px = w * playhead;
+    c.rect(
+        px - (0.06 * sp).max(0.5),
+        0.0,
+        (0.12 * sp).max(1.0),
+        c.h,
+        th.playhead,
+    );
+    for n in notes {
+        let x = px - ((now - n.on) as f32) * 8.0 * sp;
+        let (staff, y, alter) = pos(n.midi);
+        let end = px - (n.off.map_or(0.0, |o| now - o) as f32) * 8.0 * sp;
+        if end < 3.0 * sp {
+            continue;
+        }
+        let col = if n.off.is_none() {
+            th.hands[staff as usize]
+        } else {
+            th.done[staff as usize]
+        };
+        // 按住多久，尾巴就有多长
+        c.rect(
+            x + 0.4 * sp,
+            (y - 0.12 - top) * sp + c.dy,
+            (end - x - 0.4 * sp).max(0.0),
+            (0.24 * sp).max(1.0),
+            th.done[staff as usize],
+        );
+        let y0 = if staff == 1 { bass_y } else { 0.0 };
+        let (lx, lw) = (x - 0.95 * sp, 1.9 * sp);
+        let mut l = -1.0;
+        while l >= y - y0 - 0.1 {
+            c.rect(
+                lx,
+                (y0 + l - top) * sp + c.dy - 0.5,
+                lw,
+                (0.14 * sp).max(1.0),
+                th.staff,
+            );
+            l -= 1.0;
+        }
+        let mut l = 5.0;
+        while l <= y - y0 + 0.1 {
+            c.rect(
+                lx,
+                (y0 + l - top) * sp + c.dy - 0.5,
+                lw,
+                (0.14 * sp).max(1.0),
+                th.staff,
+            );
+            l += 1.0;
+        }
+        c.glyph(sym::BLACK, x - HEAD_W / 2.0 * sp, y, 1.0, col);
+        if alter != 0 {
+            c.glyph(accidental_glyph(alter), x - 1.8 * sp, y, 1.0, col);
+        }
+    }
+    c.header_bg(4.4 * sp, bass_y, th);
+    c.glyph(sym::G, 1.4 * sp, 3.0, 1.0, th.ink);
+    c.glyph(sym::F, 1.4 * sp, bass_y + 1.0, 1.0, th.ink);
+}
+
+/// Bravura 字形，按需转成路径并缓存。
+pub struct MusicFont {
+    glyphs: HashMap<char, Path>,
+    upem: f32,
+}
+
+impl MusicFont {
+    pub fn load() -> MusicFont {
+        let face = ttf_parser::Face::parse(include_bytes!("../assets/font/Bravura.otf"), 0)
+            .expect("built-in font is corrupt");
+        let mut glyphs = HashMap::new();
+        let ranges = [
+            (0xE000, 0xE000),
+            (0xE050, 0xE062),
+            (0xE080, 0xE089),
+            (0xE0A2, 0xE0A4),
+            (0xE1E7, 0xE1E7),
+            (0xE240, 0xE249),
+            (0xE260, 0xE264),
+            (0xE4E3, 0xE4EA),
+            (0xE510, 0xE510),
+            (0xE880, 0xE889),
+        ];
+        for ch in ranges
+            .into_iter()
+            .flat_map(|(a, b)| a..=b)
+            .filter_map(char::from_u32)
+        {
+            if let Some(id) = face.glyph_index(ch) {
+                let mut b = Outline(PathBuilder::new());
+                face.outline_glyph(id, &mut b);
+                if let Some(p) = b.0.finish() {
+                    glyphs.insert(ch, p);
+                }
+            }
+        }
+        MusicFont {
+            glyphs,
+            upem: f32::from(face.units_per_em()),
+        }
+    }
+}
+
+struct Outline(PathBuilder);
+impl ttf_parser::OutlineBuilder for Outline {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.0.move_to(x, -y);
+    }
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.0.line_to(x, -y);
+    }
+    fn quad_to(&mut self, a: f32, b: f32, x: f32, y: f32) {
+        self.0.quad_to(a, -b, x, -y);
+    }
+    fn curve_to(&mut self, a: f32, b: f32, c: f32, d: f32, x: f32, y: f32) {
+        self.0.cubic_to(a, -b, c, -d, x, -y);
+    }
+    fn close(&mut self) {
+        self.0.close();
+    }
+}
+
+struct Canvas<'a> {
+    font: &'a MusicFont,
+    pm: &'a mut Pixmap,
+    sp: f32,
+    top: f32,
+    dy: f32,
+    w: f32,
+    h: f32,
+}
+
+fn paint(c: [u8; 3]) -> Paint<'static> {
+    let mut p = Paint::default();
+    p.set_color_rgba8(c[0], c[1], c[2], 255);
+    p.anti_alias = true;
+    p
+}
+
+impl<'a> Canvas<'a> {
+    fn begin(
+        font: &'a MusicFont,
+        pm: &'a mut Pixmap,
+        top: f32,
+        height: f32,
+        th: &Theme,
+    ) -> Canvas<'a> {
+        match th.bg {
+            Some(b) => pm.fill(Color::from_rgba8(b[0], b[1], b[2], 255)),
+            None => pm.fill(Color::TRANSPARENT),
+        }
+        let (w, h) = (pm.width() as f32, pm.height() as f32);
+        // 线间距取整，谱线才会均匀清晰
+        let sp = (h / height).floor().max(3.0);
+        let dy = ((h - height * sp) / 2.0).round();
+        Canvas {
+            font,
+            pm,
+            sp,
+            top,
+            dy,
+            w,
+            h,
+        }
+    }
+
+    fn y(&self, y: f32) -> f32 {
+        (y - self.top) * self.sp + self.dy
+    }
+
+    fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, c: [u8; 3]) {
+        if let Some(r) = Rect::from_xywh(x, y, w, h) {
+            self.pm.fill_rect(r, &paint(c), Transform::identity(), None);
+        }
+    }
+
+    fn staff_lines(&mut self, bass_y: f32, col: [u8; 3]) {
+        let t = (0.11 * self.sp).round().max(1.0);
+        for y0 in [0.0, bass_y] {
+            for l in 0..5 {
+                let y = (self.y(y0 + l as f32) - t / 2.0).round();
+                self.rect(0.0, y, self.w, t, col);
+            }
+        }
+    }
+
+    fn header_bg(&mut self, w: f32, bass_y: f32, th: &Theme) {
+        match th.bg {
+            Some(b) => self.rect(0.0, 0.0, w, self.h, b),
+            None => {
+                let mut p = paint([0, 0, 0]);
+                p.blend_mode = tiny_skia::BlendMode::Clear;
+                if let Some(r) = Rect::from_xywh(0.0, 0.0, w, self.h) {
+                    self.pm.fill_rect(r, &p, Transform::identity(), None);
+                }
+            }
+        }
+        let t = (0.11 * self.sp).round().max(1.0);
+        for y0 in [0.0, bass_y] {
+            for l in 0..5 {
+                let y = (self.y(y0 + l as f32) - t / 2.0).round();
+                self.rect(self.sp, y, w, t, th.staff);
+            }
+        }
+        let (y0, y1) = (self.y(0.0), self.y(bass_y + 4.0));
+        self.rect(self.sp, y0, (0.16 * self.sp).max(1.0), y1 - y0, th.ink);
+        // 花括号字形高 4 个线间距，拉伸到整个大谱表
+        if let Some(p) = self.font.glyphs.get(&sym::BRACE) {
+            let k = 4.0 * self.sp / self.font.upem;
+            let sy = (y1 - y0) / (4.0 * self.sp);
+            let tr = Transform::from_scale(k * 2.0, k * sy).post_translate(self.sp * 0.1, y1);
+            self.pm
+                .fill_path(p, &paint(th.ink), FillRule::Winding, tr, None);
+        }
+    }
+
+    fn glyph(&mut self, ch: char, x: f32, y: f32, scale: f32, c: [u8; 3]) {
+        if let Some(p) = self.font.glyphs.get(&ch) {
+            let k = 4.0 * self.sp / self.font.upem * scale;
+            let tr = Transform::from_scale(k, k).post_translate(x, self.y(y));
+            self.pm.fill_path(p, &paint(c), FillRule::Winding, tr, None);
+        }
+    }
+
+    fn prim(&mut self, p: &Prim, ox: f32, c: [u8; 3]) {
+        let sp = self.sp;
+        match p.s {
+            Shape2::Glyph(ch, x, y, s) => self.glyph(ch, x * sp + ox, y, s, c),
+            Shape2::Line(x0, y0, x1, y1, t) => {
+                let t = (t * sp).max(1.0);
+                let (a, b) = (self.y(y0.min(y1)), self.y(y0.max(y1)));
+                if x0 == x1 {
+                    self.rect(x0 * sp + ox - t / 2.0, a, t, b - a, c);
+                } else {
+                    self.rect(
+                        x0 * sp + ox,
+                        (a - t / 2.0).round(),
+                        (x1 - x0) * sp,
+                        t.round(),
+                        c,
+                    );
+                }
+            }
+            Shape2::Beam(x0, y0, x1, y1, t) => {
+                let mut b = PathBuilder::new();
+                let t = (t * sp).max(1.5);
+                b.move_to(x0 * sp + ox, self.y(y0));
+                b.line_to(x1 * sp + ox, self.y(y1));
+                b.line_to(x1 * sp + ox, self.y(y1) + t);
+                b.line_to(x0 * sp + ox, self.y(y0) + t);
+                b.close();
+                if let Some(p) = b.finish() {
+                    self.pm.fill_path(
+                        &p,
+                        &paint(c),
+                        FillRule::Winding,
+                        Transform::identity(),
+                        None,
+                    );
+                }
+            }
+            Shape2::Tie(x0, x1, y, h) => {
+                let mut b = PathBuilder::new();
+                let (a, z, y, h) = (x0 * sp + ox, x1 * sp + ox, self.y(y), h * sp);
+                let q = (z - a) * 0.25;
+                b.move_to(a, y);
+                b.cubic_to(a + q, y + h, z - q, y + h, z, y);
+                if let Some(p) = b.finish() {
+                    let s = Stroke {
+                        width: (0.16 * sp).max(1.0),
+                        ..Default::default()
+                    };
+                    self.pm
+                        .stroke_path(&p, &paint(c), &s, Transform::identity(), None);
+                }
+            }
+        }
+    }
+}
+
+/// 把像素图压成盲文字符，供不支持图片协议的终端使用。画布应为 cols*2 × rows*4。
+pub fn braille(pm: &Pixmap) -> Vec<Vec<(char, [u8; 3])>> {
+    const BITS: [[u32; 2]; 4] = [[0x01, 0x08], [0x02, 0x10], [0x04, 0x20], [0x40, 0x80]];
+    let (w, h) = (pm.width() as usize, pm.height() as usize);
+    let px: &[PremultipliedColorU8] = pm.pixels();
+    (0..h / 4)
+        .map(|r| {
+            (0..w / 2)
+                .map(|c| {
+                    let (mut bits, mut best, mut score) = (0u32, [0u8; 3], -1i32);
+                    for (y, row) in BITS.iter().enumerate() {
+                        for (x, bit) in row.iter().enumerate() {
+                            let p = px[(r * 4 + y) * w + c * 2 + x];
+                            if p.alpha() < 110 {
+                                continue;
+                            }
+                            bits |= bit;
+                            let d = p.demultiply();
+                            // 一格只能有一种颜色，取最亮的，音符优先于谱线
+                            let s = i32::from(d.red())
+                                .max(d.green().into())
+                                .max(d.blue().into());
+                            if s > score {
+                                score = s;
+                                best = [d.red(), d.green(), d.blue()];
+                            }
+                        }
+                    }
+                    (char::from_u32(0x2800 + bits).unwrap(), best)
+                })
+                .collect()
+        })
+        .collect()
+}

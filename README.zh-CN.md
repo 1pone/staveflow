@@ -1,0 +1,102 @@
+# Staveflow
+
+[English](README.md) | 简体中文
+
+终端里的钢琴谱：上面是滚动五线谱，中间是瀑布图，下面是 88 键钢琴，边看边出声。
+
+![Staveflow 正在演奏肖邦 C 小调夜曲 Op. 48 No. 1 第 48 小节](docs/screenshot.png)
+
+*肖邦 C 小调夜曲 Op. 48 No. 1，第 48 小节，iTerm2。*
+
+- **读谱演奏**：内置 5 首乐曲，也可以导入 MIDI 和 MusicXML，谱面、瀑布、琴键与声音同步。
+- **自由演奏**：用 MIDI 键盘或电脑键盘弹奏，弹什么显示什么。
+- **单个程序**：音色、乐谱字体和内置乐曲都打包在内。
+
+界面默认是英文。在曲库里按 `l` 可以切换中英文，选择会被记住；也可以用 `--lang zh` 或 `--lang en` 只指定这一次。
+
+## 安装与运行
+
+需要 [Rust](https://rustup.rs) 1.89 以上。目前只在 macOS 上测试过。
+
+```bash
+cargo install --path .     # 安装到 ~/.cargo/bin
+staveflow                  # 打开曲库
+staveflow 曲子.mid         # 直接演奏一个文件
+staveflow free             # 直接进入自由演奏
+staveflow import *.mxl     # 导入到曲库
+```
+
+## 使用
+
+### 读谱演奏
+
+右手蓝色，左手橙色。
+
+| 按键 | 作用 |
+|---|---|
+| 空格 | 播放 / 暂停 |
+| ← → | 上 / 下一小节（PgUp / PgDn 跳 8 小节，Home 回开头） |
+| ↑ ↓ | 速度 20%–200%，不变调 |
+| 1 / 2 | 静音右手 / 左手，自己弹那一只手 |
+| l | 循环：第一次定起点，第二次定终点，第三次取消 |
+| m | 节拍器 |
+| [ ] | 瀑布显示更长 / 更短的时间 |
+| - = | 音量 |
+| g | 切换图片 / 字符显示（谱面和瀑布） |
+| Esc | 返回曲库 |
+
+播放时也可以用 MIDI 键盘跟着弹，自己按下的键显示为绿色。
+
+### 自由演奏
+
+没有自动播放，弹什么就显示什么。接上 MIDI 键盘会自动识别（支持力度、延音踏板、热插拔），
+也可以用电脑键盘：`Z`–`M` 一排是低八度，`Q`–`]` 一排是高八度，黑键在它们的上一排。←→ 换八度，空格是延音，Tab 是节拍器。
+
+### 曲库与导入
+
+按 `i` 输入路径，或把文件直接拖进窗口。导入时会复制一份，
+macOS 上存放在 `~/Library/Application Support/staveflow/scores/`（可用环境变量 `STAVEFLOW_HOME` 改位置）。
+
+支持 `.mid` `.midi` `.musicxml` `.xml` `.mxl`。MuseScore 等软件都能导出这些格式。
+
+## 终端
+
+- **图片显示**（谱面和瀑布）需要 Kitty 图片协议：iTerm2 3.6+、Kitty、Ghostty、WezTerm。启动时自动检测，不支持时（包括 tmux 里）改用字符绘制。
+- 宽度 104 列以上可显示完整 88 键，最小 60×20。
+- 电脑键盘弹奏时请切到英文输入法。
+
+## 已知限制
+
+- MIDI 文件只有演奏数据，五线谱是推算出来的：每只手写成一个声部，单轨文件按音区猜左右手。想要准确的谱面，请用 MusicXML。
+- 不画圆滑线、力度文字、指法和装饰音记号；力度、踏板会体现在声音里。
+- 自由演奏的谱面只按时间摆放音符，不推断节奏时值。
+
+## 开发
+
+| 文件 | 内容 |
+|---|---|
+| `src/score.rs` | 乐谱模型、反复展开、临时记号、速度换算 |
+| `src/import_xml.rs` `src/import_midi.rs` | 导入 |
+| `src/engrave.rs` | 五线谱排版与绘制 |
+| `src/keys.rs` | 键盘布局、瀑布、琴键 |
+| `src/audio.rs` | 合成器与音序器（在音频回调里走时钟） |
+| `src/midi_in.rs` | MIDI 键盘 |
+| `src/gfx.rs` | 终端图片输出 |
+| `src/app.rs` | 界面与交互 |
+| `src/lang.rs` | 界面语言（中英文） |
+
+```bash
+cargo test --release
+cargo run --release --example snapshot -- 4 /tmp/nocturne 3 231   # 不开终端，导出谱面 PNG 和 WAV
+```
+
+## 素材来源
+
+- 音色：FreePats [Upright Piano KW](https://freepats.zenvoid.org/Piano/acoustic-grand-piano.html)，CC0。
+- 乐谱字体：[Bravura](https://github.com/steinbergmedia/bravura)，SIL OFL 1.1。
+- 乐谱：《小星星》《欢乐颂》为本项目自行编写；《C 小调夜曲》Op.48 No.1 来自 [肖邦研究所初版乐谱库](https://github.com/pl-wnifc/humdrum-chopin-first-editions)
+  （© The Fryderyk Chopin Institute，CC BY 4.0，由 `tools/krn2mxl.py` 转换并修正，速度数值为近似值）；《G 大调小步舞曲》和 *The Entertainer* 取自 [musetrainer/library](https://github.com/musetrainer/library)，两份文件内都标明为公版。
+
+## 许可证
+
+代码采用 [MIT 许可证](LICENSE)。内置的音色、字体和乐谱沿用各自的许可，见[素材来源](#素材来源)。
