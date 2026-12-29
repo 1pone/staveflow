@@ -78,6 +78,24 @@ macOS 上存放在 `~/Library/Application Support/staveflow/scores/`（可用环
 - 宽度 104 列以上可显示完整 88 键，最小 60×20。
 - 电脑键盘弹奏时请切到英文输入法。
 
+### 提示“当前终端不支持图片显示”
+
+程序仍可正常使用，只是谱面改用字符绘制。想知道原因，在同一个窗口里运行：
+
+```bash
+echo "$TERM_PROGRAM $TERM_PROGRAM_VERSION | tmux=$TMUX | ssh=$SSH_CONNECTION"
+```
+
+| 输出 | 原因 | 解决办法 |
+|---|---|---|
+| `Apple_Terminal` | macOS 自带的“终端”不支持这种图片 | 换用上面列出的终端，例如 `brew install --cask iterm2` |
+| `iTerm.app`，版本低于 3.6 | iTerm2 版本太旧 | 升级 iTerm2 |
+| `vscode` | 在编辑器的内置终端里运行 | 换到独立的终端窗口 |
+| `tmux=` 后面有内容 | tmux 会拦住图片 | 退出 tmux 再运行 |
+| `ssh=` 后面有内容 | 连接可能太慢，检测只等 0.6 秒 | 在本机运行，或按下面的方法强制开启 |
+
+如果终端支持图片却没有检测出来，运行 `staveflow --graphics image`。这时如果看不到谱面，按 `g` 切回字符显示。
+
 ## 已知限制
 
 - MIDI 文件只有演奏数据，五线谱是推算出来的：每只手写成一个声部，单轨文件按音区猜左右手。想要准确的谱面，请用 MusicXML。

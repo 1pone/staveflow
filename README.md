@@ -78,6 +78,24 @@ Supported formats: `.mid`, `.midi`, `.musicxml`, `.xml` and `.mxl`. MuseScore an
 - All 88 keys fit in 104 columns or more. The minimum size is 60×20.
 - Switch to an English input method before playing on the computer keyboard.
 
+### "This terminal cannot show images"
+
+Staveflow still works, but draws the score with text characters. To find the cause, run this in the same window:
+
+```bash
+echo "$TERM_PROGRAM $TERM_PROGRAM_VERSION | tmux=$TMUX | ssh=$SSH_CONNECTION"
+```
+
+| Output | Cause | Fix |
+|---|---|---|
+| `Apple_Terminal` | The built-in macOS Terminal does not support these images | Use one of the terminals above, e.g. `brew install --cask iterm2` |
+| `iTerm.app` with a version below 3.6 | iTerm2 is too old | Update iTerm2 |
+| `vscode` | Running in an editor's built-in terminal | Use a separate terminal window |
+| Something after `tmux=` | tmux blocks the images | Run Staveflow outside tmux |
+| Something after `ssh=` | The connection may be too slow for detection, which waits 0.6 seconds | Run it locally, or force images as below |
+
+If your terminal does support images but was not detected, run `staveflow --graphics image`. If the staff is then missing, press `g` to go back to text.
+
 ## Known limitations
 
 - MIDI files contain only performance data, so the staff is inferred: each hand is written as one voice, and single-track files are split between hands by pitch. Use MusicXML for accurate notation.
