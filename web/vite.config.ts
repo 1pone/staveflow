@@ -9,7 +9,7 @@ const offline = (): Plugin => ({
   generateBundle(_, bundle) {
     // The app itself stores the soundfont, because it shows the progress
     const files = Object.keys(bundle).filter((f) => !f.endsWith('.sf2') && f !== 'index.html')
-    const all = ['./', ...files.map((f) => `./${f}`), './manifest.webmanifest', './icon-192.png']
+    const all = ['./', ...files.map((f) => `./${f}`), './manifest.webmanifest', './icon-192.png', './favicon.svg']
     const hash = createHash('sha256').update(all.join())
     hash.update(readFileSync('index.html')).update(readFileSync('sw.js'))
     // The glyph outlines inside the engine come from Bravura

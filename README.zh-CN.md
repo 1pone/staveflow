@@ -1,3 +1,5 @@
+<img src="assets/icon.svg" width="112" alt="Staveflow 图标">
+
 # Staveflow
 
 [English](README.md) | 简体中文

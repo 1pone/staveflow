@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 const dist = join(dirname(dirname(fileURLToPath(import.meta.url))), 'dist')
 const types = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm',
-  '.png': 'image/png', '.webmanifest': 'application/manifest+json',
+  '.png': 'image/png', '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json',
 }
 
 /** Resolves to the address; `close` on the result stops the server. `extra` adds files from
