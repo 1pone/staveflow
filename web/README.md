@@ -24,6 +24,8 @@ The first visit downloads the piano sound (about 7 MB compressed). After that th
 
 **Library.** Click a piece to open it. Import `.mid`, `.midi`, `.musicxml`, `.xml` and `.mxl` files with *Import*, or drag them into the window. *中文* / *English* switches the language.
 
+**Search, folders and editing.** The search field looks at titles, composers and folder names. Use *New folder* to make a folder; a score imported while a folder is open goes there. Click the pencil next to a piece to edit its title, composer, level and folder, or to delete it. The pencil next to a folder renames or deletes it; its pieces stay in the library. Built-in pieces you deleted can be restored at the end of the list.
+
 **Piano sounds.** Click *Sound* (♫) in the library. The upright piano is part of the app; the Yamaha C5 (86 MB) and Steinway B (68 MB) grands are downloaded when you choose them, and you can import your own `.sf2` soundfont. Sounds and the choice are kept in this browser.
 
 **Playing a score**
@@ -39,12 +41,12 @@ The first visit downloads the piano sound (about 7 MB compressed). After that th
 
 **Free play.** Play with the mouse, your fingers, or a computer or MIDI keyboard. For MIDI, click *Connect MIDI keyboard* and allow access; velocity and the sustain pedal work.
 
-**Keys** are the [same as in the terminal version](../README.md#usage), except `g`. In free play, ↑ ↓ change the volume, PgUp / PgDn the tempo, and Backspace clears the notes.
+**Keys** are the [same as in the terminal version](../README.md#usage), except `g` and `b`. In free play, ↑ ↓ change the volume, PgUp / PgDn the tempo, and Backspace clears the notes.
 
 ## Good to know
 
 - Playback pauses when you switch to another tab or lock the screen.
-- Imported scores are kept in this browser only. Safari may delete them if you do not open the site for a week; adding it to the home screen avoids that.
+- Imported scores, folders and edits are kept in this browser only. Safari may delete them if you do not open the site for a week; adding it to the home screen avoids that.
 - With Bluetooth headphones the picture may run ahead of the sound, because not every browser reports the delay.
 - `.mxl` files must use the usual compression (deflate or none).
 

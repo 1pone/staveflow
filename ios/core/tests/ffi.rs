@@ -286,7 +286,7 @@ fn import_is_remembered_and_removable() {
     unsafe {
         assert_eq!(sf_library_count(t.app), 6);
         assert!(sf_open(t.app, 5));
-        assert!(!sf_library_remove(t.app, 0, &mut err));
+        assert!(!sf_library_remove(t.app, 99, &mut err));
         assert!(!err.is_null());
         sf_string_free(err);
         assert!(sf_library_remove(t.app, 5, &mut err));
@@ -303,6 +303,57 @@ fn import_is_remembered_and_removable() {
         );
         assert!(CStr::from_ptr(err).to_str().unwrap().contains("a.mid"));
         sf_string_free(err);
+    }
+}
+
+#[test]
+fn the_library_can_be_arranged() {
+    let mut t = T::new("arrange");
+    let c = |s: &str| CString::new(s).unwrap();
+    let str = |p| unsafe { CStr::from_ptr(p) }.to_str().unwrap().to_string();
+    let item = |app, i| unsafe {
+        let mut s: SFItem = std::mem::zeroed();
+        assert!(sf_library_item(app, i, &mut s));
+        s
+    };
+    let mut err = null_mut();
+    unsafe {
+        assert_eq!(sf_folder_add(t.app, c("Études").as_ptr(), &mut err), 0);
+        let (title, who, folder) = (c("夜曲"), c("Chopin"), c("Chopin"));
+        let (title, who, folder) = (title.as_ptr(), who.as_ptr(), folder.as_ptr());
+        assert!(sf_library_edit(t.app, 4, title, who, 3, folder, &mut err));
+        assert_eq!(sf_folder_count(t.app), 2);
+        let i = item(t.app, 4);
+        assert_eq!((str(i.title), i.level, i.folder), ("夜曲".into(), 3, 0));
+        assert_eq!(item(t.app, 0).folder, -1);
+        assert!(sf_library_matches(t.app, 4, c("CHOPIN 夜").as_ptr()));
+        assert!(!sf_library_matches(t.app, 0, c("chopin").as_ptr()));
+        assert_eq!(sf_folder_rename(t.app, 0, c("Z").as_ptr(), &mut err), 1);
+        assert_eq!(str(sf_folder_name(t.app, 1)), "Z");
+        assert!(sf_library_remove(t.app, 0, &mut err));
+    }
+    t.close();
+    t.open();
+    unsafe {
+        assert_eq!((sf_library_count(t.app), sf_library_hidden(t.app)), (4, 1));
+        assert_eq!(item(t.app, 3).folder, 1);
+        assert!(sf_library_restore(t.app, &mut err) && sf_library_count(t.app) == 5);
+        assert!(sf_folder_remove(t.app, 1, &mut err));
+        assert_eq!((sf_folder_count(t.app), item(t.app, 4).folder), (1, -1));
+        assert!(err.is_null());
+        for f in [
+            &(|e| sf_folder_add(t.app, c("etudes").as_ptr(), e) == -1) as &dyn Fn(_) -> bool,
+            &|e| sf_folder_add(t.app, null(), e) == -1,
+            &|e| sf_folder_rename(t.app, 9, c("x").as_ptr(), e) == -1,
+            &|e| !sf_folder_remove(t.app, 9, e),
+            &|e| !sf_library_edit(t.app, 9, null(), null(), 1, null(), e),
+            &|e| !sf_library_restore(null_mut(), e),
+        ] {
+            err = null_mut();
+            assert!(f(&mut err) && !err.is_null());
+            sf_string_free(err);
+        }
+        assert!(sf_folder_name(t.app, 9).is_null() && sf_folder_name(null(), 0).is_null());
     }
 }
 

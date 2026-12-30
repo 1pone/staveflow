@@ -22,6 +22,8 @@ function belongsTo(k: Key): boolean {
   if (!el || el === document.body) return false
   // Shift+Tab always moves the focus; Tab does once something has it
   if (k === 'tab') return true
+  // Up, down, Enter and Escape act on the results
+  if (el.matches('input[type=search]')) return !['up', 'down', 'pageUp', 'pageDown', 'enter', 'escape'].includes(k as string)
   if (el.matches('input[type=range]')) return typeof k === 'string' && k !== 'space' && k !== 'escape'
   if (el.matches('button')) return k === 'enter' || k === 'space'
   return false

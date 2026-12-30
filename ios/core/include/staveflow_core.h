@@ -109,13 +109,33 @@ typedef struct {
     uint8_t level;                // 1...5, 0 if unknown
     bool imported;
     double seconds;
+    int32_t folder; // index, or -1
 } SFItem;
 
 size_t sf_library_count(const SFApp *app);
 bool sf_library_item(SFApp *app, size_t index, SFItem *out);
 // Returns the index, or -1 and a message. `is_new` is false if the file was already there.
 int64_t sf_library_import(SFApp *app, const char *path, bool *is_new, char **error);
+// A built-in piece is only hidden, see sf_library_restore.
 bool sf_library_remove(SFApp *app, size_t index, char **error);
+// Changes what the library shows; the file stays as it is. An empty title brings back the one
+// in the file, level 0 means none. `folder` is a name (made if there is none like it), or NULL.
+bool sf_library_edit(SFApp *app, size_t index, const char *title, const char *composer,
+                     uint8_t level, const char *folder, char **error);
+// Whether every word of `query` occurs in the title, the composer or the name of the folder.
+bool sf_library_matches(const SFApp *app, size_t index, const char *query);
+// Number of built-in pieces that were removed, and how to get them back.
+size_t sf_library_hidden(const SFApp *app);
+bool sf_library_restore(SFApp *app, char **error);
+
+// Folders are sorted by name. Adding and renaming return the new index, or -1 and a message.
+size_t sf_folder_count(const SFApp *app);
+const char *sf_folder_name(const SFApp *app, size_t index); // valid until the library changes
+int64_t sf_folder_add(SFApp *app, const char *name, char **error);
+int64_t sf_folder_rename(SFApp *app, size_t index, const char *name, char **error);
+// Its pieces stay in the library, outside any folder.
+bool sf_folder_remove(SFApp *app, size_t index, char **error);
+
 // Names of the files that could not be read, or NULL.
 char *sf_library_broken(const SFApp *app);
 

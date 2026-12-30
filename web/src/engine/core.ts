@@ -64,6 +64,8 @@ export interface Item {
   level: number
   imported: boolean
   seconds: number
+  /** Name of its folder, empty if it is in none. */
+  folder: string
 }
 
 const text = new TextDecoder()
@@ -121,8 +123,8 @@ export class Core {
   items(): Item[] {
     return Array.from({ length: this.f.sf_library_count(this.app) }, (_, i) => {
       const [level, imported, seconds] = this.nums(this.f.web_item(this.web, i), 3)!
-      const [title, composer] = this.text().split('\0')
-      return { title, composer, level, imported: !!imported, seconds }
+      const [title, composer, folder] = this.text().split('\0')
+      return { title, composer, level, imported: !!imported, seconds, folder }
     })
   }
 
@@ -138,11 +140,49 @@ export class Core {
     return { index: r & ~(1 << 30), isNew: !!(r & (1 << 30)), name: this.text() }
   }
 
-  /** Returns the name the file was stored under. Throws a message for the user. */
+  /** Returns the name the file was stored under, empty for a built-in piece. Throws a message for the user. */
   remove(index: number): string {
     if (!this.f.web_remove(this.web, index)) throw new Error(this.text())
     return this.text()
   }
+
+  folders(): string[] {
+    this.f.web_folders(this.web)
+    const s = this.text()
+    return s ? s.split('\0') : []
+  }
+
+  /** Number of built-in pieces that were removed. */
+  hidden() { return this.f.sf_library_hidden(this.app) }
+
+  /** For every piece whether it fits the words. */
+  find(query: string): boolean[] {
+    const p = this.f.web_find(this.web, ...this.give(utf8.encode(query)))
+    return Array.from(new Uint8Array(this.memory.buffer, p, this.f.sf_library_count(this.app)), Boolean)
+  }
+
+  /** See web_arrange. Throws a message for the user. */
+  private arrange(what: number, i: number, level: number, text: string): number {
+    const r = this.f.web_arrange(this.web, what, i, level, ...this.give(utf8.encode(text)))
+    if (r < 0) throw new Error(this.text())
+    return r
+  }
+
+  /** An empty title brings back the one in the file; a folder that does not exist is made. */
+  edit(i: number, e: { title: string; composer: string; level: number; folder: string }) {
+    this.arrange(0, i, e.level, [e.title, e.composer, e.folder].map((s) => s.replaceAll('\0', '')).join('\0'))
+  }
+  addFolder(name: string) { return this.arrange(1, 0, 0, name) }
+  renameFolder(i: number, name: string) { return this.arrange(2, i, 0, name) }
+  removeFolder(i: number) { this.arrange(3, i, 0, '') }
+  restoreBuiltins() { this.arrange(4, 0, 0, '') }
+
+  /** Everything the user arranged, as text to keep and to put back. */
+  notes(): string {
+    this.f.web_notes(this.web)
+    return this.text()
+  }
+  setNotes(notes: string) { this.arrange(5, 0, 0, notes) }
 
   // ---- Screens ----
 

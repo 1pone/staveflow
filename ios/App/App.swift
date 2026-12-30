@@ -5,6 +5,13 @@ import UniformTypeIdentifiers
 
 @main
 final class AppDelegate: UIResponder, UIApplicationDelegate {
+    func application(_ app: UIApplication,
+                     didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        // The list of the library shows what is behind it; from iOS 16 on SwiftUI can say so itself
+        if #unavailable(iOS 16) { UITableView.appearance().backgroundColor = .clear }
+        return true
+    }
+
     func application(_ app: UIApplication, configurationForConnecting session: UISceneSession,
                      options: UIScene.ConnectionOptions) -> UISceneConfiguration {
         let c = UISceneConfiguration(name: nil, sessionRole: session.role)
@@ -72,6 +79,7 @@ final class RootController: UIHostingController<RootView>, UIDocumentPickerDeleg
         self.model = model
         super.init(rootView: RootView(model: model))
         model.pickFiles = { [weak self] in self?.pick() }
+        model.takeKeys = { [weak self] in self?.becomeFirstResponder() }
         let c = NotificationCenter.default
         for n in [Notification.Name.GCKeyboardDidConnect, .GCKeyboardDidDisconnect] {
             c.addObserver(self, selector: #selector(keyboardChanged), name: n, object: nil)
@@ -128,9 +136,12 @@ final class RootController: UIHostingController<RootView>, UIDocumentPickerDeleg
         (UIKeyCommand.inputEscape, .escape), ("\t", .tab),
     ]
 
+    private static let whileSearching: [AppModel.Key] = [.up, .down, .pageUp, .pageDown, .escape]
+
     override var keyCommands: [UIKeyCommand]? {
-        guard presentedViewController == nil else { return nil }
-        return Self.special.map { input, _ in
+        guard presentedViewController == nil, !model.composing() else { return nil }
+        // Left and right belong to the text while there is a cursor
+        return Self.special.filter { !model.searching || Self.whileSearching.contains($0.1) }.map { input, _ in
             let c = UIKeyCommand(input: input, modifierFlags: [], action: #selector(command))
             c.wantsPriorityOverSystemBehavior = true
             return c
@@ -168,7 +179,7 @@ final class RootController: UIHostingController<RootView>, UIDocumentPickerDeleg
         var rest = presses
         for p in presses {
             guard let k = p.key, k.modifierFlags.isDisjoint(with: [.command, .control, .alternate]),
-                  presentedViewController == nil, let key = Self.key(k.keyCode),
+                  presentedViewController == nil, !model.searching, let key = Self.key(k.keyCode),
                   model.keyDown(key, code: k.keyCode.rawValue)
             else { continue }
             rest.remove(p)

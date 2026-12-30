@@ -36,17 +36,85 @@ final class ModelTests: XCTestCase {
         model.openFile(url)
         XCTAssertEqual(model.screen, .play)
         XCTAssertEqual(model.pieces.count, before + 1)
-        XCTAssertTrue(model.pieces[model.selected].imported)
+        XCTAssertTrue(model.pieces[before].imported)
         // Still there after a restart
         let again = try AppModel()
         XCTAssertEqual(again.pieces.count, before + 1)
         model.close()
-        model.delete(model.pieces[model.selected])
+        XCTAssertEqual(model.rows[model.selected], .piece(before))
+        model.delete(.piece(before))
         XCTAssertEqual(model.pieces.count, before)
 
         try Data("not a score".utf8).write(to: url)
         XCTAssertNil(model.importFile(url))
         XCTAssertEqual(model.toast?.bad, true)
+    }
+
+    func testLibraryIsArrangedAndSearched() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        setenv("STAVEFLOW_HOME", home.path, 1)
+        defer {
+            unsetenv("STAVEFLOW_HOME")
+            try? FileManager.default.removeItem(at: home)
+        }
+        model = try AppModel()
+        XCTAssertEqual(model.rows, (0..<5).map { .piece($0) })
+
+        // A folder made while editing
+        XCTAssertNil(model.savePiece(3, title: "Rag", composer: "", level: 2, folder: "散拍"))
+        XCTAssertEqual(model.rows, [.folder(0), .piece(0), .piece(1), .piece(2), .piece(4)])
+        XCTAssertEqual(model.pieces[3].title, "Rag")
+        XCTAssertEqual(model.pieces[3].level, 2)
+        XCTAssertNotNil(model.saveFolder(-1, name: "散拍"))
+        XCTAssertNil(model.saveFolder(-1, name: "Bach"))
+        XCTAssertEqual(model.folders, ["Bach", "散拍"])
+        XCTAssertEqual(model.pieces[3].folder, 1)
+
+        // The keyboard: into the folder, rename it, back out
+        XCTAssertTrue(model.keyDown(.home, code: 1) && model.keyDown(.down, code: 1) && model.keyDown(.enter, code: 1))
+        XCTAssertEqual(model.folder, 1)
+        XCTAssertEqual(model.rows, [.piece(3)])
+        XCTAssertNil(model.saveFolder(1, name: "Aaron"))
+        XCTAssertEqual(model.folder, 0)
+        XCTAssertEqual(model.rows, [.piece(3)])
+
+        // Opening a piece from elsewhere shows where it is
+        model.open(3)
+        model.close()
+        XCTAssertEqual(model.folder, 0)
+        XCTAssertTrue(model.keyDown(.escape, code: 1))
+        XCTAssertNil(model.folder)
+        XCTAssertFalse(model.keyDown(.escape, code: 1))
+
+        model.search("CHÓPIN")
+        XCTAssertEqual(model.rows, [.piece(4)])
+        model.search("aaron")
+        XCTAssertEqual(model.rows, [.piece(3)])
+        model.search("zzz")
+        XCTAssertEqual(model.rows, [])
+        for k in [AppModel.Key.up, .down, .pageUp, .pageDown, .home, .end, .enter, .char("e"), .char("d")] {
+            XCTAssertTrue(model.keyDown(k, code: 1))
+        }
+        XCTAssertNil(model.editing)
+        XCTAssertNil(model.confirmDelete)
+        model.search("")
+
+        // Built-in pieces can go and come back, folders leave their pieces
+        model.delete(.piece(0))
+        XCTAssertEqual(model.pieces.count, 4)
+        XCTAssertEqual(model.hidden, 1)
+        XCTAssertEqual(try AppModel().pieces.count, 4)
+        model.restoreBuiltins()
+        XCTAssertEqual(model.pieces.count, 5)
+        XCTAssertEqual(model.hidden, 0)
+        model.openFolder(0)
+        model.delete(.folder(0))
+        XCTAssertNil(model.folder)
+        XCTAssertEqual(model.folders, ["Bach"])
+        XCTAssertEqual(model.rows.count, 6)
+        for i in model.pieces.indices.reversed() { model.delete(.piece(i)) }
+        XCTAssertEqual(model.rows, [.folder(0)])
     }
 
     func testSoundsAreDownloadedImportedAndDeleted() throws {

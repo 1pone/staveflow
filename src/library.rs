@@ -3,6 +3,7 @@
 use crate::audio;
 use crate::lang::tr;
 use crate::score::{Score, TimeMap};
+use crate::shelf::{Note, Shelf, clean, fold};
 use crate::{import_midi, import_xml, jbroot, t};
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
@@ -12,12 +13,12 @@ const MAX_FILE: u64 = 32 << 20;
 
 macro_rules! builtin {
     ($($f:literal, $t:literal, $c:literal, $l:literal;)*) => {
-        &[$(($t, $c, $l, include_bytes!(concat!("../assets/scores/", $f)).as_slice())),*]
+        &[$(($f, $t, $c, $l, include_bytes!(concat!("../assets/scores/", $f)).as_slice())),*]
     };
 }
 
-/// 标题、作曲、难度（1–5）、文件内容
-static BUILTIN: &[(&str, &str, u8, &[u8])] = builtin! {
+/// 文件名、标题、作曲、难度（1–5）、文件内容
+static BUILTIN: &[(&str, &str, &str, u8, &[u8])] = builtin! {
     "twinkle.musicxml", "Twinkle, Twinkle, Little Star", "Traditional", 1;
     "ode-to-joy.musicxml", "Ode to Joy (Easy)", "Beethoven", 1;
     "minuet-in-g.mxl", "Minuet in G major, BWV Anh. 114", "Petzold", 2;
@@ -29,8 +30,13 @@ pub struct Item {
     pub title: String,
     pub composer: String,
     pub level: Option<u8>,
+    pub folder: Option<String>,
     /// 用户导入的文件；内置乐曲为 None
     pub path: Option<PathBuf>,
+    /// 在 Shelf 里的名字：file:文件名 或 builtin:文件名
+    pub key: String,
+    /// 没改过时的标题、作曲、难度
+    original: (String, String, Option<u8>),
     pub secs: f64,
     pub score: Rc<Score>,
 }
@@ -82,7 +88,7 @@ pub fn load_bytes(name: &Path, b: &[u8]) -> Result<Score> {
     Ok(s)
 }
 
-/// 曲库里的文件存放在哪里：命令行和 iPad 上是磁盘，浏览器里是内存（由网页另存）。
+/// 曲库里的文件存放在哪里：命令行和 iOS 上是磁盘，浏览器里是内存（由网页另存）。
 pub trait Store {
     /// 同名文件的内容；没有则为 None
     fn read(&self, p: &Path) -> Option<Vec<u8>>;
@@ -105,12 +111,22 @@ impl Store for Disk {
     }
 }
 
+fn file_key(p: &Path) -> String {
+    format!(
+        "file:{}",
+        p.file_name().unwrap_or_default().to_string_lossy()
+    )
+}
+
 pub fn item(score: Score, path: Option<PathBuf>) -> Item {
     let secs = audio::events(&score, &TimeMap::new(&score.tempos)).1;
     Item {
         title: score.title.clone(),
         composer: score.composer.clone(),
         level: None,
+        folder: None,
+        key: path.as_deref().map(file_key).unwrap_or_default(),
+        original: (score.title.clone(), score.composer.clone(), None),
         path,
         secs,
         score: Rc::new(score),
@@ -127,29 +143,55 @@ pub fn home() -> Result<PathBuf> {
     }))
 }
 
+fn builtin(n: usize) -> Result<Item> {
+    let (file, t, c, level, b) = BUILTIN[n];
+    let score =
+        parse(b).with_context(|| t!("Built-in piece is corrupt: {t}", "内置乐曲损坏：{t}"))?;
+    let mut it = item(score, None);
+    it.key = format!("builtin:{file}");
+    it.original = (t.into(), c.into(), Some(level));
+    Ok(it)
+}
+
+impl Item {
+    fn apply(&mut self, n: &Note) {
+        let (t, c, l) = &self.original;
+        self.title = n.title.as_ref().unwrap_or(t).clone();
+        self.composer = n.composer.as_ref().unwrap_or(c).clone();
+        self.level = n.level.or(*l).filter(|l| *l > 0);
+        self.folder = n.folder.clone();
+    }
+}
+
 pub struct Library {
     pub dir: PathBuf,
     pub items: Vec<Item>,
     pub broken: Vec<String>,
+    shelf: Shelf,
+    /// 整理的结果记在哪里；None 表示由外面保存（网页）
+    notes: Option<PathBuf>,
+}
+
+fn read_shelf(p: &Path) -> std::io::Result<Shelf> {
+    match std::fs::read(p) {
+        Ok(b) => Ok(Shelf::parse(&String::from_utf8_lossy(&b))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Shelf::default()),
+        Err(e) => Err(e),
+    }
 }
 
 impl Library {
     pub fn open(dir: Option<PathBuf>) -> Result<Library> {
-        let dir = dir.map_or_else(home, Ok)?.join("scores");
+        let home = dir.map_or_else(home, Ok)?;
+        let notes = home.join("library.tsv");
         let mut l = Library {
-            dir,
+            dir: home.join("scores"),
             items: vec![],
             broken: vec![],
+            shelf: read_shelf(&notes).unwrap_or_default(),
+            notes: Some(notes),
         };
-        for &(t, c, lv, b) in BUILTIN {
-            let mut it = item(
-                parse(b)
-                    .with_context(|| t!("Built-in piece is corrupt: {t}", "内置乐曲损坏：{t}"))?,
-                None,
-            );
-            (it.title, it.composer, it.level) = (t.into(), c.into(), Some(lv));
-            l.items.push(it);
-        }
+        l.show_builtins()?;
         let mut files: Vec<PathBuf> = std::fs::read_dir(&l.dir)
             .into_iter()
             .flatten()
@@ -168,11 +210,197 @@ impl Library {
                 continue;
             }
             match load_file(&p) {
-                Ok((_, s)) => l.items.push(item(s, Some(p))),
+                Ok((_, s)) => l.put(s, p),
                 Err(_) => l.broken.push(name),
             }
         }
         Ok(l)
+    }
+
+    /// 不读写磁盘的曲库，只有内置乐曲；文件和整理的结果都由外面保存。
+    pub fn detached() -> Result<Library> {
+        let mut l = Library {
+            dir: PathBuf::new(),
+            items: vec![],
+            broken: vec![],
+            shelf: Shelf::default(),
+            notes: None,
+        };
+        l.show_builtins()?;
+        Ok(l)
+    }
+
+    /// 补上没显示的内置乐曲，它们总在最前面。
+    fn show_builtins(&mut self) -> Result<()> {
+        let mut at = 0;
+        for (n, b) in BUILTIN.iter().enumerate() {
+            let key = format!("builtin:{}", b.0);
+            let note = self.shelf.pieces.get(&key).cloned().unwrap_or_default();
+            if note.hidden {
+                continue;
+            }
+            if self.items.get(at).is_none_or(|i| i.key != key) {
+                let mut it = builtin(n)?;
+                it.apply(&note);
+                self.items.insert(at, it);
+            }
+            at += 1;
+        }
+        Ok(())
+    }
+
+    /// 列入一个已经存放好的文件。
+    pub fn put(&mut self, score: Score, path: PathBuf) {
+        let mut it = item(score, Some(path));
+        if let Some(n) = self.shelf.pieces.get(&it.key) {
+            it.apply(n);
+        }
+        self.items.push(it);
+    }
+
+    // ---------- 整理 ----------
+
+    pub fn folders(&self) -> &[String] {
+        &self.shelf.folders
+    }
+
+    /// 整理的结果，供网页保存；用 set_notes 放回。
+    pub fn notes(&self) -> String {
+        self.shelf.text()
+    }
+
+    pub fn set_notes(&mut self, text: &str) -> Result<()> {
+        self.shelf = Shelf::parse(text);
+        self.refresh()
+    }
+
+    fn refresh(&mut self) -> Result<()> {
+        let hidden = |k: &String| self.shelf.pieces.get(k).is_some_and(|n| n.hidden);
+        self.items.retain(|i| i.path.is_some() || !hidden(&i.key));
+        for it in &mut self.items {
+            it.apply(self.shelf.pieces.get(&it.key).unwrap_or(&Note::default()));
+        }
+        self.show_builtins()
+    }
+
+    /// 改动先存下来再生效；存不了就保持原样。
+    fn change<R>(&mut self, f: impl FnOnce(&mut Shelf) -> Result<R>) -> Result<R> {
+        // iOS 上命令行版和应用共用一个曲库，以磁盘上的为准
+        let mut s = match &self.notes {
+            Some(p) => {
+                read_shelf(p).with_context(|| t!("Cannot read {}", "无法读取 {}", p.display()))?
+            }
+            None => self.shelf.clone(),
+        };
+        let r = f(&mut s)?;
+        if let Some(p) = &self.notes {
+            let save = || -> std::io::Result<()> {
+                std::fs::create_dir_all(p.parent().unwrap_or(Path::new(".")))?;
+                // 写到一半断电也不能丢掉原来的
+                let part = p.with_extension("part");
+                std::fs::write(&part, s.text())?;
+                std::fs::rename(&part, p)
+            };
+            save().with_context(|| t!("Cannot write {}", "无法写入 {}", p.display()))?;
+        }
+        self.shelf = s;
+        self.refresh()?;
+        Ok(r)
+    }
+
+    /// 曲名留空则恢复原来的；难度 0 表示没有；文件夹不存在时新建，None 表示放在首页。
+    pub fn edit(
+        &mut self,
+        i: usize,
+        title: &str,
+        composer: &str,
+        level: u8,
+        folder: Option<&str>,
+    ) -> Result<()> {
+        let Some(it) = self.items.get(i) else {
+            bail!(tr("No such piece", "没有这首乐曲"))
+        };
+        let (key, original) = (it.key.clone(), it.original.clone());
+        let (title, composer) = (clean(title), clean(composer));
+        let folder = folder.map(clean).filter(|f| !f.is_empty());
+        self.change(|s| {
+            let folder = match folder {
+                Some(f) => match s.folders.iter().find(|x| fold(x) == fold(&f)) {
+                    Some(x) => Some(x.clone()),
+                    None => Some(s.add_folder(&f)?),
+                },
+                None => None,
+            };
+            let n = Note {
+                title: Some(title).filter(|t| !t.is_empty() && *t != original.0),
+                composer: Some(composer).filter(|c| *c != original.1),
+                level: Some(level.min(5)).filter(|l| *l != original.2.unwrap_or(0)),
+                folder,
+                hidden: false,
+            };
+            s.put(&key, n);
+            Ok(())
+        })
+    }
+
+    pub fn add_folder(&mut self, name: &str) -> Result<usize> {
+        let name = self.change(|s| s.add_folder(name))?;
+        Ok(self.folder(&name))
+    }
+
+    fn folder(&self, name: &str) -> usize {
+        let at = self.shelf.folders.iter().position(|f| f == name);
+        at.unwrap_or_default()
+    }
+
+    fn folder_name(&self, i: usize) -> Result<String> {
+        match self.shelf.folders.get(i) {
+            Some(f) => Ok(f.clone()),
+            None => bail!(tr("No such folder", "没有这个文件夹")),
+        }
+    }
+
+    /// 返回新的下标：文件夹按名称排序。
+    pub fn rename_folder(&mut self, i: usize, name: &str) -> Result<usize> {
+        let old = self.folder_name(i)?;
+        let name = self.change(|s| s.rename_folder(&old, name))?;
+        Ok(self.folder(&name))
+    }
+
+    /// 只删文件夹，里面的乐曲回到首页。
+    pub fn remove_folder(&mut self, i: usize) -> Result<()> {
+        let name = self.folder_name(i)?;
+        self.change(|s| {
+            s.remove_folder(&name);
+            Ok(())
+        })
+    }
+
+    /// 删掉了几首内置乐曲。
+    pub fn hidden(&self) -> usize {
+        let gone = |b: &&(&str, _, _, _, _)| {
+            !self
+                .items
+                .iter()
+                .any(|i| i.key == format!("builtin:{}", b.0))
+        };
+        BUILTIN.iter().filter(gone).count()
+    }
+
+    pub fn restore_builtins(&mut self) -> Result<()> {
+        self.change(|s| {
+            s.pieces.retain(|_, n| !n.hidden);
+            Ok(())
+        })
+    }
+
+    /// 每个词都要出现在曲名、作曲或文件夹名里。
+    pub fn matches(&self, i: usize, query: &str) -> bool {
+        self.items.get(i).is_some_and(|it| {
+            let folder = it.folder.as_deref().unwrap_or_default();
+            let text = fold(&format!("{}\n{}\n{folder}", it.title, it.composer));
+            fold(query).split_whitespace().all(|w| text.contains(w))
+        })
     }
 
     /// 解析成功后把原文件复制进曲库，返回条目下标；已存在相同文件时直接返回旧条目。
@@ -219,23 +447,46 @@ impl Library {
                 continue;
             }
             store.write(&dst, bytes)?;
-            self.items.push(item(score, Some(dst)));
+            // 可能留有以前同名文件的记录
+            let key = file_key(&dst);
+            if self.shelf.pieces.contains_key(&key) {
+                self.change(|s| Ok(s.pieces.remove(&key)))?;
+            }
+            self.put(score, dst);
             break;
         }
         Ok((self.items.len() - 1, true))
     }
 
-    /// 只删曲库里的副本，不动用户原来的文件。
+    /// 只删曲库里的副本，不动用户原来的文件。内置乐曲以后可以恢复。
     pub fn remove(&mut self, i: usize) -> Result<()> {
         self.remove_from(i, &mut Disk)
     }
 
     pub fn remove_from(&mut self, i: usize, store: &mut impl Store) -> Result<()> {
-        let Some(p) = self.items.get(i).and_then(|i| i.path.clone()) else {
-            bail!(tr("Built-in pieces cannot be deleted", "内置乐曲不能删除"))
+        let Some(it) = self.items.get(i) else {
+            bail!(tr("No such piece", "没有这首乐曲"))
+        };
+        let key = it.key.clone();
+        let Some(p) = it.path.clone() else {
+            return self.change(|s| {
+                let hidden = true;
+                s.put(
+                    &key,
+                    Note {
+                        hidden,
+                        ..Default::default()
+                    },
+                );
+                Ok(())
+            });
         };
         store.delete(&p)?;
         self.items.remove(i);
+        if self.shelf.pieces.contains_key(&key) {
+            // 记不下来也无妨：同名文件再导入时会清掉
+            let _ = self.change(|s| Ok(s.pieces.remove(&key)));
+        }
         Ok(())
     }
 }

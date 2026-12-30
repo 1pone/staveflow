@@ -200,7 +200,7 @@ const tests = {
     await p.locator(id('play')).click()
     assert.ok(await loudness(p, 700) > 0.02)
     await p.locator(id('back')).click()
-    await p.getByRole('button', { name: 'Delete “' }).first().click()
+    await p.getByRole('button', { name: 'Delete “' }).nth(5).click()
     await p.getByRole('dialog').getByRole('button', { name: 'Delete' }).click()
     await p.getByText('Removed from the library').waitFor()
     await p.reload()
@@ -282,6 +282,85 @@ const tests = {
     await p.locator(id('piece-1')).click()
     await p.locator(id('play')).click()
     assert.ok(await loudness(p, 700) > 0.02)
+    await c.close()
+  },
+
+  async 'search, edit, folders, delete and restore'() {
+    const c = await b.browser.newContext({ locale: 'en-US' })
+    const p = await b.page({}, c)
+    await start(p)
+    const list = () => p.locator('.library li b').allTextContents()
+    const dialog = p.getByRole('dialog'), save = dialog.getByRole('button', { name: 'Save' })
+    const field = p.locator(id('search'))
+    assert.equal((await list()).length, 5)
+
+    // Search: with the keyboard only, accents and case do not matter
+    await p.keyboard.press('/')
+    await p.keyboard.type('CHÖPIN op')
+    assert.deepEqual(await list(), ['Nocturne in C minor, Op. 48 No. 1'])
+    await p.keyboard.press('Enter')
+    assert.equal((await state(p)).play.title, 'Nocturne in C minor, Op. 48 No. 1')
+    await p.locator(id('back')).click()
+    await field.fill('zzz')
+    await p.getByText('Nothing found').waitFor()
+    await field.press('Escape')
+    assert.equal((await list()).length, 5)
+
+    // Edit, with a new folder on the way
+    await p.getByRole('button', { name: 'Edit “The Entertainer”' }).click()
+    await dialog.getByLabel('Title').fill('Rag')
+    await dialog.getByLabel('Composer').fill('')
+    await dialog.getByLabel('2', { exact: true }).check()
+    await dialog.getByLabel('Folder').selectOption('New folder…')
+    await dialog.getByLabel('Name of the new folder').fill('Ragtime')
+    await save.click()
+    await p.getByText('Saved').waitFor()
+    assert.deepEqual((await list()).slice(0, 2), ['Ragtime', 'Twinkle, Twinkle, Little Star'])
+    await p.locator(id('folder-0')).click()
+    assert.deepEqual(await list(), ['Rag'])
+    await p.getByRole('img', { name: 'Level 2 of 5' }).waitFor()
+
+    // Imported here, stays here
+    await p.locator('input[type=file]').setInputFiles([
+      { name: 'Mine.mxl', mimeType: 'application/octet-stream', buffer: readFileSync(`${scores}minuet-in-g.mxl`) }])
+    await p.getByText('Imported “').waitFor()
+    assert.equal((await list()).length, 2)
+
+    // Folders: rename, refuse a second one of the same name
+    await p.getByRole('button', { name: 'Rename the folder' }).click()
+    await dialog.getByLabel('Name').fill('Joplin')
+    await dialog.getByLabel('Name').press('Enter')
+    await p.getByRole('heading', { name: 'Joplin' }).waitFor()
+    await p.keyboard.press('Escape')
+    await p.keyboard.press('n')
+    await dialog.getByLabel('Name').fill('joplin')
+    await save.click()
+    await dialog.getByText('There is already a folder with this name').waitFor()
+    await dialog.getByLabel('Name').fill('Bach')
+    await save.click()
+    assert.deepEqual((await list()).slice(0, 2), ['Bach', 'Joplin'])
+
+    // A built-in piece can go and come back
+    await p.getByRole('button', { name: 'Delete “Twinkle' }).click()
+    await dialog.getByRole('button', { name: 'Delete' }).click()
+    await p.getByText('Removed from the library').waitFor()
+
+    // All of it is there on the next visit, and in another tab
+    const other = await b.page({}, c)
+    await start(other)
+    await p.reload()
+    await p.waitForFunction(() => window.staveflow?.model.state.pieces.length === 5)
+    assert.deepEqual((await list()).slice(0, 3), ['Bach', 'Joplin', 'Ode to Joy (Easy)'])
+    await field.fill('joplin')
+    assert.equal((await list()).length, 2)
+    await p.getByRole('button', { name: 'Clear' }).click()
+    await p.getByRole('button', { name: 'Restore built-in pieces (1)' }).click()
+    assert.equal((await list())[2], 'Twinkle, Twinkle, Little Star')
+    await p.getByRole('button', { name: 'Delete “Joplin”' }).click()
+    await dialog.getByRole('button', { name: 'Delete' }).click()
+    await p.getByText('Folder deleted').waitFor()
+    assert.deepEqual([(await state(p)).pieces.length, (await list()).length], [6, 7])
+    await other.waitForFunction(() => window.staveflow.model.state.folders.join() === 'Bach')
     await c.close()
   },
 

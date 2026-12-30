@@ -24,6 +24,7 @@ final class FlowTests: XCTestCase {
     func testPlaying() throws {
         app.launch() // rotating first makes XCTest lose the launch arguments
         XCUIDevice.shared.orientation = .landscapeLeft
+        sleep(1) // the rotation
         app.buttons["piece-3"].tap()
         XCTAssertTrue(app.buttons["measure"].waitForExistence(timeout: 5))
         XCTAssertEqual(measure(), 1)
@@ -188,8 +189,143 @@ final class FlowTests: XCTestCase {
         sleep(1)
         for x in [0.2, 0.5] { stage.coordinate(withNormalizedOffset: CGVector(dx: x, dy: 0.95)).tap() }
         try shot("free-portrait")
+        showClear()
         app.buttons["Clear"].tap()
         XCTAssertFalse(app.buttons["Clear"].isEnabled)
+    }
+
+    private func needsKeys() throws {
+        guard #available(iOS 17, *) else { throw XCTSkip("the iOS 16 simulator does not deliver keys to the app") }
+    }
+
+    /// On a phone held upright it is under "More".
+    private func showClear() {
+        if !app.buttons["Clear"].exists { app.buttons["More"].tap() }
+        XCTAssertTrue(app.buttons["Clear"].waitForExistence(timeout: 3))
+    }
+
+    func testArrangingTheLibrary() throws {
+        app.launch()
+        let search = app.textFields["search"], name = app.textFields["folder-name"]
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        // Whatever an earlier run left behind
+        while app.buttons["folder-0"].exists { try delete("folder-0") }
+        if app.buttons["restore"].exists { app.buttons["restore"].tap() }
+
+        app.buttons["New folder"].tap()
+        XCTAssertTrue(name.waitForExistence(timeout: 3))
+        sleep(1)
+        name.typeText("Ragtime")
+        try shot("folder-new")
+        app.buttons["edit-save"].tap()
+        XCTAssertTrue(app.buttons["folder-0"].waitForExistence(timeout: 3))
+
+        // Moves a piece
+        app.buttons["piece-3"].swipeLeft()
+        sleep(1)
+        try shot("swipe")
+        app.buttons["Edit"].tap()
+        XCTAssertTrue(app.textFields["edit-title"].waitForExistence(timeout: 3))
+        app.buttons["level-3"].tap()
+        XCTAssertTrue(app.buttons["level-3"].isSelected)
+        app.buttons["edit-folder"].tap()
+        app.buttons["Ragtime"].tap()
+        sleep(1)
+        try shot("edit")
+        app.buttons["edit-save"].tap()
+        XCTAssertTrue(app.buttons["piece-3"].waitForNonExistence(within: 3))
+        try shot("folders")
+        app.buttons["folder-0"].tap()
+        XCTAssertTrue(app.buttons["piece-3"].waitForExistence(timeout: 3))
+        XCTAssertFalse(app.buttons["piece-0"].exists)
+        app.buttons["Rename the folder"].tap()
+        XCTAssertTrue(name.waitForExistence(timeout: 3))
+        sleep(1)
+        name.typeText(" 2\n")
+        XCTAssertTrue(app.staticTexts["Ragtime 2"].waitForExistence(timeout: 3))
+        try shot("folder")
+        app.buttons["back"].tap()
+
+        // Search, and open what was found
+        search.tap()
+        search.typeText("ragtime")
+        XCTAssertTrue(app.buttons["piece-3"].waitForExistence(timeout: 5), "searched for \(search.value ?? "")")
+        XCTAssertFalse(app.buttons["piece-0"].exists)
+        sleep(1)
+        try shot("search")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        sleep(2)
+        XCTAssertTrue(app.buttons["piece-3"].isHittable)
+        try shot("search-landscape")
+        XCUIDevice.shared.orientation = .portrait
+        sleep(1)
+        app.buttons["piece-3"].tap()
+        XCTAssertTrue(app.buttons["measure"].waitForExistence(timeout: 5))
+        // The keys work again after the text field
+        if #available(iOS 17, *) {
+            app.typeKey(" ", modifierFlags: [])
+            XCTAssertEqual(app.buttons["play"].label, "Pause")
+        }
+        app.buttons["back"].tap()
+        XCTAssertTrue(app.buttons["search-clear"].waitForExistence(timeout: 3))
+        app.buttons["search-clear"].tap()
+
+        try delete("piece-0")
+        XCTAssertTrue(app.buttons["restore"].waitForExistence(timeout: 3))
+        try shot("deleted")
+        app.buttons["restore"].tap()
+        try delete("folder-0")
+        XCTAssertTrue(app.buttons["piece-3"].waitForExistence(timeout: 3))
+        // Deleting from the sheet
+        app.buttons["piece-4"].press(forDuration: 1.2) // the menu has the same
+        app.buttons["Edit"].tap()
+        XCTAssertTrue(app.buttons["edit-delete"].waitForExistence(timeout: 3))
+        app.buttons["edit-delete"].tap()
+        app.alerts.buttons["Delete"].tap()
+        XCTAssertTrue(app.buttons["piece-4"].waitForNonExistence(within: 3))
+        app.buttons["restore"].tap()
+        XCTAssertTrue(app.buttons["piece-4"].waitForExistence(timeout: 3))
+    }
+
+    /// The letters go into the field, not to the library.
+    func testSearchWithTheKeyboard() throws {
+        try needsKeys()
+        app.launch()
+        let search = app.textFields["search"]
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        app.typeKey("/", modifierFlags: [])
+        sleep(1)
+        try shot("keyboard-search")
+        search.typeText("ode")
+        XCTAssertEqual(search.value as? String, "ode")
+        app.typeKey(.downArrow, modifierFlags: [])
+        app.typeKey("\n", modifierFlags: [])
+        XCTAssertTrue(app.buttons["measure"].waitForExistence(timeout: 5))
+        // The second piece; a phone held upright has no room for its title
+        XCTAssertTrue(app.buttons["measure"].label.hasSuffix("/16"), app.buttons["measure"].label)
+        app.typeKey(" ", modifierFlags: [])
+        XCTAssertEqual(app.buttons["play"].label, "Pause")
+
+        // Once more after coming back
+        app.typeKey("q", modifierFlags: [])
+        XCTAssertTrue(app.buttons["search-clear"].waitForExistence(timeout: 3))
+        app.buttons["search-clear"].tap()
+        sleep(1)
+        try shot("keyboard-cleared")
+        app.typeKey("/", modifierFlags: [])
+        sleep(1)
+        try shot("keyboard-again")
+        search.typeText("minuet")
+        XCTAssertEqual(search.value as? String, "minuet")
+    }
+
+    private func delete(_ row: String) throws {
+        app.buttons[row].swipeLeft()
+        app.buttons["Delete"].tap()
+        XCTAssertTrue(app.alerts.buttons["Delete"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons[row].exists) // nothing goes before the answer
+        app.alerts.buttons["Delete"].tap()
+        XCTAssertTrue(app.alerts.firstMatch.waitForNonExistence(within: 3))
     }
 
     func testChineseLibrary() throws {
@@ -217,6 +353,7 @@ final class FlowTests: XCTestCase {
     }
 
     func testHardwareKeyboard() throws {
+        try needsKeys()
         app.launch()
         XCTAssertTrue(app.buttons["piece-0"].waitForExistence(timeout: 5))
         app.typeKey(.downArrow, modifierFlags: [])
@@ -237,6 +374,7 @@ final class FlowTests: XCTestCase {
         XCTAssertTrue(app.buttons["Metronome"].isSelected)
         app.typeKey("q", modifierFlags: [])
         app.typeKey("e", modifierFlags: [])
+        showClear()
         XCTAssertTrue(app.buttons["Clear"].isEnabled)
         try shot("free-keyboard")
     }

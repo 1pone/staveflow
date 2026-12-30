@@ -8,8 +8,9 @@ export RENDER_OUT=${RENDER_OUT-$(cd "$(dirname "$0")/.." && pwd)/build/shots}
 cd "$(dirname "$0")/.."
 id=$1
 shift
+log=build/test-$id.log
 products=$PWD/build/products
-run=$products/Staveflow.xctestrun
+run=$products/Staveflow-$id.xctestrun
 lib=__PLATFORMS__/iPhoneSimulator.platform/Developer
 env="<key>RENDER_OUT</key><string>${RENDER_OUT:-}</string>"
 [ -n "${RENDER_OUT:-}" ] || env=
@@ -48,6 +49,6 @@ P
 # UI tests start whatever copy is installed, so install this one
 xcrun simctl install "$id" "$products/Debug-iphonesimulator/Staveflow.app"
 xcodebuild test-without-building -xctestrun "$run" -destination "id=$id" \
-  -derivedDataPath "$PWD/build/DerivedData" "$@" > build/test.log 2>&1 && ok=0 || ok=$?
-grep -E "Test Case .*(passed|failed)|error:|Executed" build/test.log || tail -20 build/test.log
+  -derivedDataPath "$PWD/build/DerivedData" "$@" > "$log" 2>&1 && ok=0 || ok=$?
+grep -E "Test Case .*(passed|failed)|error:|Executed" "$log" || tail -20 "$log"
 exit $ok

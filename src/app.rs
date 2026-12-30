@@ -118,9 +118,36 @@ enum Screen {
     Free(Free),
 }
 
+/// 曲库里的一行：文件夹或乐曲，记的是在 Library 里的下标。
+#[derive(Clone, Copy, PartialEq)]
+enum Row {
+    Folder(usize),
+    Piece(usize),
+}
+
+/// 正在修改的乐曲。
+struct Form {
+    piece: usize,
+    /// 曲名、作曲、文件夹
+    text: [String; 3],
+    level: u8,
+    /// 光标在第几项：曲名、作曲、难度、文件夹
+    at: usize,
+}
+
 enum Modal {
-    Import { text: String, hints: Vec<String> },
+    Import {
+        text: String,
+        hints: Vec<String>,
+    },
     Delete(usize),
+    Edit(Form),
+    /// 给文件夹起名；old 为 None 时是新建
+    Name {
+        old: Option<usize>,
+        text: String,
+    },
+    DeleteFolder(usize),
     Sounds(usize),
     DeleteSound(usize),
 }
@@ -154,7 +181,13 @@ enum What {
 
 pub struct App {
     lib: Library,
+    /// 选中曲库里的第几行，见 rows
     sel: usize,
+    /// 打开着的文件夹
+    folder: Option<String>,
+    query: String,
+    /// 正在输入搜索词，字母键不当命令用
+    typing: bool,
     screen: Screen,
     modal: Option<Modal>,
     audio: Audio,
@@ -248,6 +281,9 @@ impl App {
         App {
             lib,
             sel: 0,
+            folder: None,
+            query: String::new(),
+            typing: false,
             screen: Screen::Library,
             modal: None,
             audio,
@@ -294,7 +330,6 @@ impl App {
         self.audio.send(Cmd::Load(ev, p.end));
         self.audio.send(Cmd::Speed(1.0));
         self.audio.send(Cmd::Metronome(self.metro));
-        self.sel = i;
         self.screen = Screen::Play(Box::new(p));
         self.staff_key = None;
     }
@@ -334,8 +369,19 @@ impl App {
         }
         match self.lib.import(&p) {
             Ok((i, new)) => {
-                self.sel = i;
                 self.modal = None;
+                // 在文件夹里导入，就放进这个文件夹
+                if let (true, Some(f)) = (new, &self.folder) {
+                    let (t, c) = (
+                        self.lib.items[i].title.clone(),
+                        self.lib.items[i].composer.clone(),
+                    );
+                    if let Err(e) = self.lib.edit(i, &t, &c, 0, Some(f)) {
+                        self.reveal(i);
+                        return self.say(format!("{e:#}"), true);
+                    }
+                }
+                self.reveal(i);
                 let t = self.lib.items[i].title.clone();
                 self.say(
                     if new {
@@ -350,6 +396,149 @@ impl App {
                 );
             }
             Err(e) => self.say(t!("Import failed: {e:#}", "导入失败：{e:#}"), true),
+        }
+    }
+
+    // ---------- 整理曲库 ----------
+
+    /// 搜索时列出所有相符的乐曲；否则先列文件夹，再列不在文件夹里的乐曲。
+    fn rows(&self) -> Vec<Row> {
+        let pieces = 0..self.lib.items.len();
+        if !self.query.trim().is_empty() {
+            return pieces
+                .filter(|&i| self.lib.matches(i, &self.query))
+                .map(Row::Piece)
+                .collect();
+        }
+        let folders = match self.folder {
+            Some(_) => 0..0,
+            None => 0..self.lib.folders().len(),
+        };
+        let here = pieces.filter(|&i| self.lib.items[i].folder == self.folder);
+        folders
+            .map(Row::Folder)
+            .chain(here.map(Row::Piece))
+            .collect()
+    }
+
+    /// 让这首乐曲出现在列表里并选中。
+    fn reveal(&mut self, piece: usize) {
+        let r = Row::Piece(piece);
+        if !self.rows().contains(&r) {
+            self.query.clear();
+            self.typing = false;
+            self.folder = self.lib.items[piece].folder.clone();
+        }
+        self.sel = self.rows().iter().position(|x| *x == r).unwrap_or(0);
+    }
+
+    fn enter_folder(&mut self, name: Option<String>) {
+        let old = std::mem::replace(&mut self.folder, name);
+        let at = old.and_then(|o| self.lib.folders().iter().position(|f| *f == o));
+        self.sel = at.unwrap_or(0);
+    }
+
+    fn failed(&mut self, e: anyhow::Error) {
+        self.say(t!("Not changed: {e:#}", "没有改动：{e:#}"), true);
+    }
+
+    fn form_key(&mut self, k: KeyEvent) {
+        let Some(Modal::Edit(f)) = &mut self.modal else {
+            return;
+        };
+        let field = [Some(0), Some(1), None, Some(2)][f.at];
+        match k.code {
+            KeyCode::Esc => self.modal = None,
+            KeyCode::Up | KeyCode::BackTab => f.at = (f.at + 3) % 4,
+            KeyCode::Down | KeyCode::Tab => f.at = (f.at + 1) % 4,
+            KeyCode::Enter => {
+                let [title, composer, folder] = &f.text;
+                let r = self
+                    .lib
+                    .edit(f.piece, title, composer, f.level, Some(folder));
+                match r {
+                    Ok(()) => {
+                        let i = f.piece;
+                        self.modal = None;
+                        // 移走了就留在原处，否则跟着它
+                        if self.rows().contains(&Row::Piece(i)) {
+                            self.reveal(i);
+                        }
+                        self.say(tr("Saved", "已保存"), false);
+                    }
+                    Err(e) => self.failed(e),
+                }
+            }
+            KeyCode::Left | KeyCode::Right if f.at == 2 => {
+                f.level = if k.code == KeyCode::Left {
+                    f.level.saturating_sub(1)
+                } else {
+                    (f.level + 1).min(5)
+                };
+            }
+            KeyCode::Char(c @ '0'..='5') if f.at == 2 => f.level = c as u8 - b'0',
+            // 空白和各个文件夹轮换
+            KeyCode::Left | KeyCode::Right if f.at == 3 => {
+                let all = self.lib.folders();
+                let n = all.len() + 1;
+                let at = all
+                    .iter()
+                    .position(|x| *x == f.text[2])
+                    .map_or(0, |i| i + 1);
+                let to = (at + if k.code == KeyCode::Left { n - 1 } else { 1 }) % n;
+                f.text[2] = if to == 0 { "" } else { &all[to - 1] }.into();
+            }
+            _ => {
+                if let Some(i) = field {
+                    typed(&mut f.text[i], k);
+                }
+            }
+        }
+    }
+
+    fn name_key(&mut self, k: KeyEvent) {
+        let Some(Modal::Name { old, text }) = &mut self.modal else {
+            return;
+        };
+        match k.code {
+            KeyCode::Esc => self.modal = None,
+            KeyCode::Enter => {
+                let r = match *old {
+                    Some(i) => self.lib.rename_folder(i, text),
+                    None => self.lib.add_folder(text),
+                };
+                match r {
+                    Ok(i) => {
+                        self.modal = None;
+                        self.sel = i;
+                        self.say(tr("Saved", "已保存"), false);
+                    }
+                    Err(e) => self.failed(e),
+                }
+            }
+            _ => typed(text, k),
+        }
+    }
+
+    fn search_key(&mut self, k: KeyEvent) {
+        match k.code {
+            KeyCode::Esc => {
+                self.typing = false;
+                self.query.clear();
+                self.sel = 0;
+            }
+            // 进到结果里，之后字母键又是命令
+            KeyCode::Up | KeyCode::Down | KeyCode::Tab => self.typing = false,
+            KeyCode::Enter => {
+                self.typing = false;
+                if let Some(&Row::Piece(i)) = self.rows().get(self.sel) {
+                    self.open(i);
+                }
+            }
+            _ => {
+                typed(&mut self.query, k);
+                self.sel = 0;
+            }
         }
     }
 
@@ -549,7 +738,16 @@ impl App {
             Event::Key(k) => self.key(k),
             // 把文件拖进终端窗口就会触发粘贴
             Event::Paste(s) => match &mut self.modal {
-                Some(Modal::Import { text, .. }) => text.push_str(s.trim()),
+                Some(Modal::Import { text, .. } | Modal::Name { text, .. }) => {
+                    text.push_str(s.trim())
+                }
+                Some(Modal::Edit(f)) if f.at != 2 => {
+                    f.text[f.at.min(2)].push_str(s.trim());
+                }
+                None if self.typing && !library::clean_path(&s).is_file() => {
+                    self.query.push_str(s.trim());
+                    self.sel = 0;
+                }
                 None | Some(Modal::Sounds(_)) if matches!(self.screen, Screen::Library) => {
                     self.import(&s)
                 }
@@ -585,6 +783,7 @@ impl App {
             return self.modal_key(k);
         }
         match self.screen {
+            Screen::Library if self.typing => self.search_key(k),
             Screen::Library => self.library_key(k),
             Screen::Play(_) => self.play_key(k),
             Screen::Free(_) => self.free_key(k),
@@ -606,13 +805,24 @@ impl App {
                     *text = t;
                     *hints = if h.len() > 1 { h } else { vec![] };
                 }
-                KeyCode::Backspace => {
-                    text.pop();
-                }
-                KeyCode::Char('u') if k.modifiers.contains(KeyModifiers::CONTROL) => text.clear(),
-                KeyCode::Char(c) => text.push(c),
-                _ => {}
+                _ => typed(text, k),
             },
+            Modal::Edit(_) => self.form_key(k),
+            Modal::Name { .. } => self.name_key(k),
+            Modal::DeleteFolder(i) => {
+                let i = *i;
+                self.modal = None;
+                if k.code == KeyCode::Char('y') {
+                    match self.lib.remove_folder(i) {
+                        Ok(()) => {
+                            self.folder = None;
+                            self.sel = 0;
+                            self.say(tr("Folder deleted", "已删除文件夹"), false);
+                        }
+                        Err(e) => self.failed(e),
+                    }
+                }
+            }
             Modal::Sounds(i) => {
                 let i = *i;
                 self.sounds_key(i, k);
@@ -631,7 +841,6 @@ impl App {
                         Ok(()) => self.say(tr("Removed from the library", "已从曲库删除"), false),
                         Err(e) => self.say(t!("Could not delete: {e:#}", "删除失败：{e:#}"), true),
                     }
-                    self.sel = self.sel.min(self.lib.items.len() - 1);
                 }
                 self.modal = None;
             }
@@ -639,15 +848,64 @@ impl App {
     }
 
     fn library_key(&mut self, k: KeyEvent) {
-        let n = self.lib.items.len();
+        let rows = self.rows();
+        let last = rows.len().saturating_sub(1);
+        self.sel = self.sel.min(last);
+        let row = rows.get(self.sel).copied();
         match k.code {
-            KeyCode::Up | KeyCode::Char('k') => self.sel = (self.sel + n - 1) % n,
-            KeyCode::Down | KeyCode::Char('j') => self.sel = (self.sel + 1) % n,
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.sel = self.sel.checked_sub(1).unwrap_or(last);
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                self.sel = if self.sel < last { self.sel + 1 } else { 0 };
+            }
             KeyCode::PageUp => self.sel = self.sel.saturating_sub(10),
-            KeyCode::PageDown => self.sel = (self.sel + 10).min(n - 1),
+            KeyCode::PageDown => self.sel = (self.sel + 10).min(last),
             KeyCode::Home => self.sel = 0,
-            KeyCode::End => self.sel = n - 1,
-            KeyCode::Enter => self.open(self.sel),
+            KeyCode::End => self.sel = last,
+            KeyCode::Enter => match row {
+                Some(Row::Folder(i)) => self.enter_folder(Some(self.lib.folders()[i].clone())),
+                Some(Row::Piece(i)) => self.open(i),
+                None => {}
+            },
+            KeyCode::Char('/') => self.typing = true,
+            KeyCode::Char('e') => match row {
+                Some(Row::Folder(i)) => {
+                    self.modal = Some(Modal::Name {
+                        old: Some(i),
+                        text: self.lib.folders()[i].clone(),
+                    })
+                }
+                Some(Row::Piece(i)) => {
+                    let it = &self.lib.items[i];
+                    self.modal = Some(Modal::Edit(Form {
+                        piece: i,
+                        text: [
+                            it.title.clone(),
+                            it.composer.clone(),
+                            it.folder.clone().unwrap_or_default(),
+                        ],
+                        level: it.level.unwrap_or(0),
+                        at: 0,
+                    }));
+                }
+                None => {}
+            },
+            // 文件夹只有一层，新建的总在首页
+            KeyCode::Char('n') => {
+                self.query.clear();
+                if self.folder.is_some() {
+                    self.enter_folder(None);
+                }
+                self.modal = Some(Modal::Name {
+                    old: None,
+                    text: String::new(),
+                });
+            }
+            KeyCode::Char('b') if self.lib.hidden() > 0 => match self.lib.restore_builtins() {
+                Ok(()) => self.say(tr("The built-in pieces are back", "已恢复内置乐曲"), false),
+                Err(e) => self.failed(e),
+            },
             KeyCode::Char('f') => self.open_free(),
             KeyCode::Char('i') => {
                 self.modal = Some(Modal::Import {
@@ -656,17 +914,20 @@ impl App {
                 })
             }
             KeyCode::Char('d') | KeyCode::Delete => {
-                if self.lib.items[self.sel].path.is_some() {
-                    self.modal = Some(Modal::Delete(self.sel));
-                } else {
-                    self.say(
-                        tr("Built-in pieces cannot be deleted", "内置乐曲不能删除"),
-                        true,
-                    );
-                }
+                self.modal = row.map(|r| match r {
+                    Row::Folder(i) => Modal::DeleteFolder(i),
+                    Row::Piece(i) => Modal::Delete(i),
+                })
             }
             KeyCode::Char('s') => self.modal = Some(Modal::Sounds(self.sounds.current)),
             KeyCode::Char('l') => self.toggle_lang(),
+            KeyCode::Esc | KeyCode::Backspace | KeyCode::Left if !self.query.is_empty() => {
+                self.query.clear();
+                self.sel = 0;
+            }
+            KeyCode::Esc | KeyCode::Backspace | KeyCode::Left if self.folder.is_some() => {
+                self.enter_folder(None);
+            }
             KeyCode::Char('q') | KeyCode::Esc => self.quit = true,
             _ => {}
         }
@@ -1044,7 +1305,10 @@ impl App {
                 Style::new().fg(ACCENT).add_modifier(Modifier::BOLD),
             ),
             Span::styled(
-                t!("Library · {} pieces", "曲库 {} 首", self.lib.items.len()),
+                match &self.folder {
+                    Some(f) => t!("Library › {f}", "曲库 › {f}"),
+                    None => t!("Library · {}", "曲库 {}", count(self.lib.items.len())),
+                },
                 Style::new().fg(DIM),
             ),
         ])
@@ -1060,12 +1324,23 @@ impl App {
             .right_aligned()
             .render(head, buf);
         }
+        let searching = !self.query.trim().is_empty();
+        if self.typing || !self.query.is_empty() {
+            Line::from(vec![
+                Span::styled(tr(" Search: ", " 搜索："), Style::new().fg(ACCENT)),
+                Span::raw(self.query.as_str()),
+                Span::raw(if self.typing { "█" } else { "" }),
+            ])
+            .render(Rect { height: 1, ..body }, buf);
+        }
+        let list = self.rows();
+        self.sel = self.sel.min(list.len().saturating_sub(1));
         let rows = body.height.saturating_sub(2) as usize;
         let top = self
             .sel
             .saturating_sub(rows.saturating_sub(1))
             .max(self.sel.saturating_sub(rows / 2))
-            .min(self.lib.items.len().saturating_sub(rows));
+            .min(list.len().saturating_sub(rows));
         let cols = Layout::horizontal([
             Constraint::Length(3),
             Constraint::Min(24),
@@ -1096,12 +1371,42 @@ impl App {
                 tr("Composer", "作曲"),
                 tr("Level", "难度"),
                 tr("Length", "时长"),
-                tr("Source", "来源"),
+                if searching {
+                    tr("Folder", "文件夹")
+                } else {
+                    tr("Source", "来源")
+                },
             ]
             .map(String::from),
             Style::new().fg(DIM),
         );
-        for (i, it) in self.lib.items.iter().enumerate().skip(top).take(rows) {
+        if list.is_empty() {
+            Line::styled(
+                if searching {
+                    tr("    Nothing found", "    没有找到")
+                } else if self.folder.is_some() {
+                    tr(
+                        "    This folder is empty. Import scores here, or press e on a piece to move it",
+                        "    文件夹是空的。可以在这里导入，或在别处选中乐曲后按 e 移过来",
+                    )
+                } else {
+                    tr(
+                        "    The library is empty. Press i to import",
+                        "    曲库是空的，按 i 导入",
+                    )
+                },
+                Style::new().fg(DIM),
+            )
+            .render(
+                Rect {
+                    y: body.y + 3,
+                    height: 1,
+                    ..body
+                },
+                buf,
+            );
+        }
+        for (i, r) in list.iter().enumerate().skip(top).take(rows) {
             let on = i == self.sel;
             let st = if on {
                 Style::new()
@@ -1111,55 +1416,102 @@ impl App {
             } else {
                 Style::new().fg(FG)
             };
-            let lv = it.level.map_or("—".into(), |l| {
-                "●".repeat(l as usize) + &"○".repeat(5 - l as usize)
-            });
+            let y = body.y + 2 + (i - top) as u16;
+            let mark = if on { " ▶".into() } else { String::new() };
+            let it = match r {
+                Row::Piece(i) => &self.lib.items[*i],
+                Row::Folder(f) => {
+                    let name = &self.lib.folders()[*f];
+                    let inside = |i: &&library::Item| i.folder.as_ref() == Some(name);
+                    let n = self.lib.items.iter().filter(inside).count();
+                    let cells = [
+                        mark,
+                        format!("▸ {name}"),
+                        count(n),
+                        String::new(),
+                        String::new(),
+                        tr("Folder", "文件夹").into(),
+                    ];
+                    line(buf, y, cells, if on { st } else { st.fg(ACCENT) });
+                    continue;
+                }
+            };
+            let lv = dots(it.level.unwrap_or(0));
             line(
                 buf,
-                body.y + 2 + (i - top) as u16,
+                y,
                 [
-                    if on { " ▶".into() } else { String::new() },
+                    mark,
                     it.title.clone(),
                     it.composer.clone(),
                     lv,
                     mmss(it.secs),
-                    if it.path.is_some() {
-                        tr("Imported", "导入")
+                    if searching {
+                        it.folder.clone().unwrap_or_default()
+                    } else if it.path.is_some() {
+                        tr("Imported", "导入").into()
                     } else {
-                        tr("Built-in", "内置")
-                    }
-                    .into(),
+                        tr("Built-in", "内置").into()
+                    },
                 ],
                 st,
             );
         }
-        hint(
-            buf,
-            foot,
-            &[
+        let below = Rect {
+            y: foot.y + 1,
+            height: 1,
+            ..foot
+        };
+        if self.typing {
+            hint(
+                buf,
+                foot,
+                &[
+                    ("↑↓", tr("Go to the results", "到结果里选")),
+                    ("Enter", tr("Play", "演奏")),
+                    ("Esc", tr("End the search", "结束搜索")),
+                ],
+            );
+        } else {
+            let on_folder = matches!(list.get(self.sel), Some(Row::Folder(_)));
+            let mut keys = vec![
                 ("↑↓", tr("Select", "选择")),
-                ("Enter", tr("Play", "演奏")),
+                (
+                    "Enter",
+                    if on_folder {
+                        tr("Open", "打开")
+                    } else {
+                        tr("Play", "演奏")
+                    },
+                ),
+                ("/", tr("Search", "搜索")),
+                (
+                    "e",
+                    if on_folder {
+                        tr("Rename", "改名")
+                    } else {
+                        tr("Edit", "编辑")
+                    },
+                ),
+                ("d", tr("Delete", "删除")),
+                ("n", tr("New folder", "新建文件夹")),
+            ];
+            if searching || self.folder.is_some() {
+                keys.insert(2, ("Esc", tr("Back", "返回")));
+            }
+            hint(buf, foot, &keys);
+            let mut keys = vec![
                 ("f", tr("Free play", "自由演奏")),
                 ("i", tr("Import", "导入乐谱")),
-                ("d", tr("Delete", "删除")),
                 ("s", tr("Sound", "音色")),
                 ("l", tr("中文", "English")),
                 ("q", tr("Quit", "退出")),
-            ],
-        );
-        Paragraph::new(tr(
-            " You can also drag .mid / .musicxml / .mxl files into this window",
-            " 也可以把 .mid / .musicxml / .mxl 文件直接拖进窗口导入",
-        ))
-        .style(Style::new().fg(DIM))
-        .render(
-            Rect {
-                y: foot.y + 1,
-                height: 1,
-                ..foot
-            },
-            buf,
-        );
+            ];
+            if self.lib.hidden() > 0 {
+                keys.push(("b", tr("Restore built-in pieces", "恢复内置乐曲")));
+            }
+            hint(buf, below, &keys);
+        }
 
         let boxed = |buf: &mut Buffer, title: &str, lines: Vec<Line>| {
             let w = (body.width - 4).min(84);
@@ -1177,14 +1529,101 @@ impl App {
                 .style(Style::new().bg(Color::Rgb(26, 30, 40)).fg(FG));
             Paragraph::new(lines).block(b).render(r, buf);
         };
+        let room = (body.width - 4).min(84) as usize - 5;
         match &self.modal {
-            Some(Modal::Import { text, hints }) => {
-                // 路径太长时只显示末尾
-                let room = (body.width - 4).min(84) as usize - 5;
-                let mut shown = text.as_str();
-                while unicode_width::UnicodeWidthStr::width(shown) > room {
-                    shown = &shown[shown.chars().next().unwrap().len_utf8()..];
+            Some(Modal::Edit(f)) => {
+                let mut l = vec![];
+                for (i, name) in [
+                    tr("Title", "曲名"),
+                    tr("Composer", "作曲"),
+                    tr("Level", "难度"),
+                    tr("Folder", "文件夹"),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let on = i == f.at;
+                    let pad = 10 - unicode_width::UnicodeWidthStr::width(name);
+                    let mut value = match i {
+                        2 => dots(f.level),
+                        3 if f.text[2].is_empty() && !on => tr("none", "无").into(),
+                        _ => tail(&f.text[i.min(2)], room - 12).to_string(),
+                    };
+                    if on {
+                        value += if i == 2 { "  ←→" } else { "█" };
+                        if i == 3 && !self.lib.folders().is_empty() {
+                            value += "  ←→";
+                        }
+                    }
+                    let st = Style::new().fg(if on { Color::White } else { FG });
+                    l.push(Line::from(vec![
+                        Span::styled(
+                            format!(" {name}{}", " ".repeat(pad)),
+                            Style::new().fg(if on { ACCENT } else { DIM }),
+                        ),
+                        Span::styled(value, st),
+                    ]));
                 }
+                l.push(Line::raw(""));
+                l.push(Line::styled(
+                    match f.at {
+                        0 => tr(
+                            " Leave empty for the title in the file",
+                            " 留空则用文件里的曲名",
+                        ),
+                        2 => tr(" 1 to 5, or 0 for none", " 1 到 5，0 表示不标"),
+                        3 => tr(
+                            " ←→ choose a folder, or type the name of a new one",
+                            " ←→ 选择文件夹，或输入新文件夹的名称",
+                        ),
+                        _ => "",
+                    },
+                    Style::new().fg(DIM),
+                ));
+                l.push(Line::styled(
+                    tr(
+                        " ↑↓ field · Enter save · Esc cancel · Ctrl-U clear",
+                        " ↑↓ 换一项 · Enter 保存 · Esc 取消 · Ctrl-U 清空",
+                    ),
+                    Style::new().fg(DIM),
+                ));
+                boxed(buf, tr("Edit", "编辑"), l);
+            }
+            Some(Modal::Name { old, text }) => {
+                let l = vec![
+                    Line::styled(
+                        format!(" {}█", tail(text, room)),
+                        Style::new().fg(Color::White),
+                    ),
+                    Line::raw(""),
+                    Line::styled(
+                        tr(" Enter save · Esc cancel", " Enter 保存 · Esc 取消"),
+                        Style::new().fg(DIM),
+                    ),
+                ];
+                let title = match old {
+                    Some(_) => tr("Rename the folder", "文件夹改名"),
+                    None => tr("New folder", "新建文件夹"),
+                };
+                boxed(buf, title, l);
+            }
+            Some(Modal::DeleteFolder(i)) => {
+                let l = vec![
+                    Line::raw(t!(
+                        "Delete the folder “{}”? Its pieces stay in the library.",
+                        "删除文件夹“{}”？里面的乐曲会回到首页。",
+                        self.lib.folders()[*i]
+                    )),
+                    Line::raw(""),
+                    Line::styled(
+                        tr("y delete · any other key cancels", "y 删除 · 其他键取消"),
+                        Style::new().fg(DIM),
+                    ),
+                ];
+                boxed(buf, tr("Delete", "删除"), l);
+            }
+            Some(Modal::Import { text, hints }) => {
+                let shown = tail(text, room);
                 let mut l = vec![
                     Line::raw(tr(
                         "Type the path of a score or an .sf2 sound, or drag a file here:",
@@ -1207,12 +1646,21 @@ impl App {
                 boxed(buf, tr("Import", "导入"), l);
             }
             Some(Modal::Delete(i)) => {
+                let it = &self.lib.items[*i];
                 let l = vec![
-                    Line::raw(t!(
-                        "Remove “{}” from the library? Your original file is kept.",
-                        "从曲库删除《{}》？原始文件不受影响。",
-                        self.lib.items[*i].title
-                    )),
+                    Line::raw(if it.path.is_some() {
+                        t!(
+                            "Remove “{}” from the library? Your original file is kept.",
+                            "从曲库删除《{}》？原始文件不受影响。",
+                            it.title
+                        )
+                    } else {
+                        t!(
+                            "Remove “{}” from the library? Press b later to restore it.",
+                            "从曲库删除《{}》？以后按 b 可以恢复。",
+                            it.title
+                        )
+                    }),
                     Line::raw(""),
                     Line::styled(
                         tr("y delete · any other key cancels", "y 删除 · 其他键取消"),
@@ -1644,4 +2092,38 @@ fn hint(buf: &mut Buffer, r: Rect, items: &[(&str, &str)]) {
         v.push(Span::styled(format!(" {d}  "), Style::new().fg(DIM)));
     }
     Line::from(v).render(Rect { height: 1, ..r }, buf);
+}
+
+/// 在一行文字的末尾输入。
+fn typed(text: &mut String, k: KeyEvent) {
+    match k.code {
+        KeyCode::Backspace => {
+            text.pop();
+        }
+        KeyCode::Char('u') if k.modifiers.contains(KeyModifiers::CONTROL) => text.clear(),
+        KeyCode::Char(c) => text.push(c),
+        _ => {}
+    }
+}
+
+/// 太长时只留末尾。
+fn tail(mut s: &str, room: usize) -> &str {
+    while unicode_width::UnicodeWidthStr::width(s) > room {
+        s = &s[s.chars().next().unwrap().len_utf8()..];
+    }
+    s
+}
+
+fn dots(level: u8) -> String {
+    match level {
+        0 => "—".into(),
+        l => "●".repeat(l as usize) + &"○".repeat(5 - l as usize),
+    }
+}
+
+fn count(n: usize) -> String {
+    match n {
+        1 => t!("1 piece", "1 首"),
+        _ => t!("{n} pieces", "{n} 首"),
+    }
 }

@@ -24,6 +24,16 @@ await Promise.all(Object.entries(sizes).filter(([n]) => !only.length || only.inc
   }
   await go('', 'library')
   await go('lang=zh', 'library-zh')
+  await go('lang=zh', 'folders', () => p.evaluate(() => {
+    const { model } = window.staveflow, all = model.state.pieces
+    model.savePiece(4, { ...all[4], folder: '肖邦' })
+    model.savePiece(2, { ...all[2], folder: '巴洛克时期的小步舞曲和其他舞曲' })
+    model.state.pieces.length === 5 && (model.askDelete({ piece: 0 }), model.answerDelete(true))
+  }))
+  await go('lang=zh', 'folder', () => p.locator('[data-id="folder-1"]').click())
+  await go('lang=zh', 'search', () => p.locator('[data-id="search"]').fill('c'))
+  await go('lang=zh', 'edit', () => p.evaluate(() => window.staveflow.model.edit({ piece: 0 })))
+  await p.evaluate(() => localStorage.clear())
   await go('lang=en', 'sounds', () => p.evaluate(() => window.staveflow.model.showSounds(true)))
   // Moments of the iPad pictures
   await go('lang=en&open=3&seek=7.3', 'entertainer')

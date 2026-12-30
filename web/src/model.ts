@@ -5,7 +5,7 @@ import { MidiInput, type MidiState } from './midi'
 import {
   chosenSound, deleteSound, downloadSound, listSounds, readSound, rememberSound, storeSound, type Sound as PianoSound,
 } from './sounds'
-import { deleteScore, loadScores, saveScore } from './storage'
+import { deleteScore, loadNotes, loadScores, NOTES, saveNotes, saveScore } from './storage'
 
 /** What the controls show while a score plays; only replaced when something changes. */
 export interface PlayInfo {
@@ -36,7 +36,14 @@ export interface FreeInfo {
 export interface State {
   screen: 'library' | 'play' | 'free'
   pieces: Item[]
+  folders: string[]
+  /** The open folder. */
+  folder: string | null
+  query: string
+  /** Index in `rows`. */
   selected: number
+  /** The piece or folder being changed; a folder of -1 is a new one. */
+  editing: Row | null
   play: PlayInfo
   free: FreeInfo
   volume: number
@@ -45,8 +52,8 @@ export interface State {
   sound: Sound
   toast: { text: string; bad: boolean } | null
   chinese: boolean
-  /** The piece about to be deleted, waiting for an answer. */
-  confirmDelete: number | null
+  /** About to be deleted, waiting for an answer. */
+  confirmDelete: Row | null
   sounds: PianoSound[]
   /** File name, empty for the built-in one. */
   soundInUse: string
@@ -56,6 +63,9 @@ export interface State {
   choosingSound: boolean
   confirmDeleteSound: string | null
 }
+
+/** A line of the library: indices of `folders` or `pieces`. */
+export type Row = { folder: number } | { piece: number }
 
 export type Key =
   | 'up' | 'down' | 'left' | 'right' | 'pageUp' | 'pageDown' | 'home' | 'end'
@@ -71,6 +81,8 @@ export class Model {
   readonly audio: AudioOutput
   /** Shows the file picker; set by the interface. */
   pickFiles = () => {}
+  /** Puts the cursor into the search field; set by the library. */
+  focusSearch = () => {}
   /** Redraws the stage; set by the stage while it is on screen. */
   wakeStage: (() => void) | null = null
   /** A computer keyboard is in use: its keys are printed on the piano. */
@@ -88,11 +100,16 @@ export class Model {
   constructor(readonly core: Core, wasm: ArrayBuffer) {
     const chinese = startLanguage()
     core.setLanguage(chinese)
+    core.setNotes(loadNotes())
     this.audio = new AudioOutput(wasm)
     this.state = {
       screen: 'library',
       pieces: core.items(),
+      folders: core.folders(),
+      folder: null,
+      query: '',
       selected: 0,
+      editing: null,
       play: {
         title: '', playing: false, measure: 0, measures: 0, bpm: 0, speed: 100, window: 3, muteRight: false,
         muteLeft: false, metronome: false, loop: 0, loopStart: 0, loopEnd: 0, end: 0,
@@ -136,6 +153,13 @@ export class Model {
     }
     this.midi.resume()
     this.startSound()
+    // Arranged in another tab
+    addEventListener('storage', (e) => {
+      if (e.key !== NOTES) return
+      core.setNotes(e.newValue ?? '')
+      this.set({ editing: null, confirmDelete: null })
+      this.listPieces()
+    })
   }
 
   // ---- For React ----
@@ -191,7 +215,7 @@ export class Model {
     const broken = files.filter(([name, data]) => {
       try { return !this.core.restore(name, data) } catch { return true }
     })
-    if (files.length) this.set({ pieces: this.core.items() })
+    if (files.length) this.listPieces()
     if (broken.length) {
       this.say(tr('Could not read: ', '以下乐谱读取失败：') + broken.map((b) => b[0]).join(tr(', ', '、')), true)
     }
@@ -207,7 +231,11 @@ export class Model {
       } catch (e) {
         throw e instanceof WebAssembly.RuntimeError ? new Error(tr('Internal error', '内部错误')) : e
       }
-      this.set({ pieces: this.core.items(), selected: r.index })
+      this.listPieces()
+      const p = this.state.pieces[r.index], folder = this.state.folder
+      // Imported while a folder is open: it goes there
+      if (r.isNew && folder !== null) this.arrange(() => this.core.edit(r.index, { ...p, folder }))
+      this.reveal(r.index)
       const t = this.state.pieces[r.index].title
       this.say(r.isNew ? tr(`Imported “${t}”`, `已导入《${t}》`) : tr(`“${t}” is already in the library`, `《${t}》已在曲库中`))
       if (r.isNew) {
@@ -234,28 +262,117 @@ export class Model {
     }
   }
 
+  /** While searching everything that fits; otherwise the folders, then the pieces in none of
+   *  them, or those in the open folder. */
+  rows(): Row[] {
+    const { pieces, folders, folder, query } = this.state
+    if (query.trim()) return this.core.find(query).flatMap((fits, piece) => (fits ? [{ piece }] : []))
+    const here = pieces.flatMap((p, piece) => (p.folder === (folder ?? '') ? [{ piece }] : []))
+    return folder === null ? [...folders.map((_, i) => ({ folder: i })), ...here] : here
+  }
+
+  /** After a change of the library. */
+  private listPieces() {
+    const folders = this.core.folders(), { folder } = this.state
+    this.set({ pieces: this.core.items(), folders, folder: folder !== null && folders.includes(folder) ? folder : null })
+    this.select(Math.max(Math.min(this.state.selected, this.rows().length - 1), 0))
+  }
+
+  private rowOf(piece: number) {
+    return this.rows().findIndex((r) => 'piece' in r && r.piece === piece)
+  }
+
+  /** Goes to where the piece is listed and selects it. */
+  private reveal(piece: number) {
+    if (this.rowOf(piece) < 0) this.set({ query: '', folder: this.state.pieces[piece].folder || null })
+    this.select(Math.max(this.rowOf(piece), 0))
+  }
+
   select(selected: number) {
     if (selected !== this.state.selected) this.set({ selected })
   }
 
-  askDelete(i: number) {
-    if (this.state.pieces[i]?.imported) this.set({ confirmDelete: i })
-    else this.say(tr('Built-in pieces cannot be deleted', '内置乐曲不能删除'), true)
+  search(query: string) {
+    this.set({ query, selected: 0 })
+  }
+
+  openFolder(folder: string | null) {
+    const old = this.state.folder
+    this.set({ folder, query: '', selected: folder === null && old ? Math.max(this.state.folders.indexOf(old), 0) : 0 })
+  }
+
+  openRow(r: Row | undefined) {
+    if (!r) return
+    if ('piece' in r) this.open(r.piece)
+    else this.openFolder(this.state.folders[r.folder])
+  }
+
+  /** Changes the library and keeps the result. Returns what went wrong, for the user. */
+  private arrange(f: () => void): string | null {
+    try {
+      f()
+    } catch (e) {
+      return (e as Error).message
+    }
+    this.listPieces()
+    if (!saveNotes(this.core.notes())) {
+      this.say(tr('This browser could not save the change for the next visit', '浏览器没能保存这次改动，关闭页面后会丢失'), true)
+    }
+    return null
+  }
+
+  edit(editing: Row | null) {
+    this.set({ editing })
+  }
+
+  savePiece(i: number, e: { title: string; composer: string; level: number; folder: string }): string | null {
+    const why = this.arrange(() => this.core.edit(i, e))
+    if (why) return why
+    this.set({ editing: null })
+    // Follows the piece only if it is still in sight
+    if (this.rowOf(i) >= 0) this.reveal(i)
+    this.say(tr('Saved', '已保存'))
+    return null
+  }
+
+  /** -1 makes a new folder. */
+  saveFolder(i: number, name: string): string | null {
+    let at = 0
+    const inside = this.state.folder !== null
+    const why = this.arrange(() => { at = i < 0 ? this.core.addFolder(name) : this.core.renameFolder(i, name) })
+    if (why) return why
+    this.set({ editing: null, query: '', ...(inside ? { folder: this.state.folders[at] } : { selected: at }) })
+    this.say(tr('Saved', '已保存'))
+    return null
+  }
+
+  /** Folders are not nested: a new one belongs to the first page. */
+  newFolder() {
+    if (this.state.folder !== null) this.openFolder(null)
+    this.edit({ folder: -1 })
+  }
+
+  restoreBuiltins() {
+    const why = this.arrange(() => this.core.restoreBuiltins())
+    this.say(why ?? tr('The built-in pieces are back', '已恢复内置乐曲'), !!why)
+  }
+
+  askDelete(r: Row | undefined) {
+    if (r) this.set({ editing: null, confirmDelete: r })
   }
 
   async answerDelete(yes: boolean) {
-    const i = this.state.confirmDelete
+    const r = this.state.confirmDelete
     this.set({ confirmDelete: null })
-    if (!yes || i === null) return
-    try {
-      const name = this.core.remove(i)
-      const pieces = this.core.items()
-      this.set({ pieces, selected: Math.min(this.state.selected, pieces.length - 1) })
-      await deleteScore(name)
-      this.say(tr('Removed from the library', '已从曲库删除'))
-    } catch (e) {
-      this.say(tr('Could not delete: ', '删除失败：') + (e instanceof Error ? e.message : e), true)
-    }
+    if (!yes || !r) return
+    let name = ''
+    let why = this.arrange(() => {
+      if ('folder' in r) this.core.removeFolder(r.folder)
+      else name = this.core.remove(r.piece)
+    })
+    if (name) await deleteScore(name).catch((e) => { why = e instanceof Error ? e.message : String(e) })
+    if (why) this.say(tr('Could not delete: ', '删除失败：') + why, true)
+    else this.say('folder' in r ? tr('Folder deleted', '已删除文件夹') : tr('Removed from the library', '已从曲库删除'))
   }
 
   toggleLanguage() {
@@ -401,7 +518,8 @@ export class Model {
     if (!this.core.open(i)) return
     this.typing.clear()
     this.shownPos = -1
-    this.set({ selected: i, screen: 'play', play: { ...this.state.play, title: this.state.pieces[i].title } })
+    const selected = Math.max(this.rowOf(i), 0)
+    this.set({ selected, screen: 'play', play: { ...this.state.play, title: this.state.pieces[i].title } })
     this.changed()
   }
 
@@ -574,18 +692,26 @@ export class Model {
   }
 
   private libraryKey(k: unknown): boolean {
-    const { selected: i, pieces: { length: n } } = this.state
+    const rows = this.rows(), n = rows.length, { selected: i, query, folder } = this.state
     switch (k) {
-      case 'up': case 'k': this.select((i + n - 1) % n); break
-      case 'down': case 'j': this.select((i + 1) % n); break
+      case 'up': case 'k': if (n) this.select((i + n - 1) % n); break
+      case 'down': case 'j': if (n) this.select((i + 1) % n); break
       case 'pageUp': this.select(Math.max(i - 10, 0)); break
-      case 'pageDown': this.select(Math.min(i + 10, n - 1)); break
+      case 'pageDown': this.select(Math.max(Math.min(i + 10, n - 1), 0)); break
       case 'home': this.select(0); break
-      case 'end': this.select(n - 1); break
-      case 'enter': this.open(i); break
+      case 'end': this.select(Math.max(n - 1, 0)); break
+      case 'enter': this.openRow(rows[i]); break
+      case 'escape': case 'left':
+        if (query) this.search('')
+        else if (folder !== null) this.openFolder(null)
+        else return false
+        break
+      case '/': this.focusSearch(); break
+      case 'e': if (rows[i]) this.edit(rows[i]); break
+      case 'n': this.newFolder(); break
       case 'f': this.openFree(); break
       case 'i': this.pickFiles(); break
-      case 'd': case 'backspace': this.askDelete(i); break
+      case 'd': case 'backspace': this.askDelete(rows[i]); break
       case 's': this.showSounds(true); break
       case 'l': this.toggleLanguage(); break
       default: return false

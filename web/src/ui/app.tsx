@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { tr } from '../lang'
-import type { Model } from '../model'
+import type { Model, Row, State } from '../model'
 import type { Stage } from '../render/stage'
+import { Edit } from './edit'
 import { Free } from './free'
 import { Library } from './library'
 import { Play } from './play'
@@ -54,10 +55,9 @@ export const App = ({ model, stage }: { model: Model; stage: Stage }) => {
         <div role="status">{s.toast && <p className={`chip ${s.toast.bad ? 'bad' : 'good'}`}>{s.toast.text}</p>}</div>
       </div>
       {s.choosingSound && <Sounds model={model} />}
-      {s.confirmDelete !== null && (
-        <ConfirmDelete answer={(yes) => model.answerDelete(yes)}
-          text={tr(`Remove “${s.pieces[s.confirmDelete].title}” from the library? Your original file is kept.`,
-            `从曲库删除《${s.pieces[s.confirmDelete].title}》？原始文件不受影响。`)} />
+      {s.editing && <Edit model={model} row={s.editing} />}
+      {s.confirmDelete && (
+        <ConfirmDelete answer={(yes) => model.answerDelete(yes)} text={deleting(s, s.confirmDelete)} />
       )}
       {sound && (
         <ConfirmDelete answer={(yes) => model.answerDeleteSound(yes)}
@@ -68,6 +68,17 @@ export const App = ({ model, stage }: { model: Model; stage: Stage }) => {
       {dropping && <div className="drop">{tr('Drop to import', '松开即可导入')}</div>}
     </>
   )
+}
+
+function deleting(s: State, r: Row): string {
+  if ('folder' in r) {
+    const name = s.folders[r.folder]
+    return tr(`Delete the folder “${name}”? Its pieces stay in the library.`, `删除文件夹“${name}”？里面的乐曲会回到首页。`)
+  }
+  const { title, imported } = s.pieces[r.piece]
+  return imported
+    ? tr(`Remove “${title}” from the library? Your original file is kept.`, `从曲库删除《${title}》？原始文件不受影响。`)
+    : tr(`Remove “${title}” from the library? You can restore it at the end of the list.`, `从曲库删除《${title}》？以后可以在列表末尾恢复。`)
 }
 
 function onResize(f: () => void) {

@@ -9,6 +9,14 @@ struct Piece: Identifiable, Equatable {
     var level: Int
     var imported: Bool
     var seconds: Double
+    /// Index of its folder.
+    var folder: Int?
+}
+
+/// A line of the library: indices of `folders` or `pieces`. A folder of -1 is a new one.
+enum Row: Hashable, Identifiable {
+    case folder(Int), piece(Int)
+    var id: Self { self }
 }
 
 struct Sound: Identifiable, Equatable {
@@ -55,14 +63,27 @@ final class AppModel: ObservableObject {
 
     @Published private(set) var screen = Screen.library
     @Published private(set) var pieces: [Piece] = []
-    @Published var selected = 0
+    @Published private(set) var folders: [String] = []
+    /// The open folder.
+    @Published private(set) var folder: Int?
+    @Published private(set) var query = ""
+    /// Index in `rows`.
+    @Published private(set) var selected = 0
+    /// Built-in pieces that were deleted.
+    @Published private(set) var hidden = 0
+    /// The sheet to change a piece or name a folder is open.
+    @Published var editing: Row?
+    /// The cursor is in the search field.
+    @Published var searching = false {
+        didSet { if oldValue, !searching { DispatchQueue.main.async { self.takeKeys() } } }
+    }
     @Published private(set) var play = PlayInfo()
     @Published private(set) var free = FreeInfo()
     @Published private(set) var volume = 80
     @Published private(set) var devices: [String] = []
     @Published private(set) var toast: (text: String, bad: Bool)?
     @Published private(set) var chinese = false
-    @Published var confirmDelete: Piece?
+    @Published var confirmDelete: Row?
     @Published private(set) var sounds: [Sound] = []
     /// A sound on its way: downloaded so far (0...1), or nil while the engine reads it. The id
     /// is -1 for a file being imported.
@@ -80,6 +101,13 @@ final class AppModel: ObservableObject {
 
     /// Shows the file picker; set by the root view controller.
     var pickFiles: () -> Void = {}
+    /// Puts the cursor into the search field and takes it away; set by the field.
+    var focusSearch: () -> Void = {}
+    var leaveSearch: () -> Void = {}
+    /// An input method is offering words in the search field.
+    var composing: () -> Bool = { false }
+    /// Makes the hardware keyboard work again after a text field had it; set by the root view controller.
+    var takeKeys: () -> Void = {}
     /// Redraws the stage; set by the stage view while it is on screen.
     var wakeStage: (() -> Void)?
 
@@ -169,9 +197,59 @@ final class AppModel: ObservableObject {
             var it = SFItem()
             guard sf_library_item(app, i, &it) else { return nil }
             return Piece(id: i, title: String(cString: it.title), composer: String(cString: it.composer),
-                         level: Int(it.level), imported: it.imported, seconds: it.seconds)
+                         level: Int(it.level), imported: it.imported, seconds: it.seconds,
+                         folder: it.folder < 0 ? nil : Int(it.folder))
         }
-        selected = min(selected, max(pieces.count - 1, 0))
+        let open = folder.map { folders[$0] }
+        folders = (0..<sf_folder_count(app)).compactMap { sf_folder_name(app, $0).map { String(cString: $0) } }
+        folder = open.flatMap { folders.firstIndex(of: $0) }
+        hidden = sf_library_hidden(app)
+        select(selected)
+    }
+
+    var filtering: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
+
+    /// While searching everything that fits; otherwise the folders, then the pieces in none of
+    /// them, or those in the open folder.
+    var rows: [Row] {
+        if filtering { return pieces.indices.filter { sf_library_matches(app, $0, query) }.map { .piece($0) } }
+        let here = pieces.indices.filter { pieces[$0].folder == folder }.map { Row.piece($0) }
+        return folder == nil ? folders.indices.map { .folder($0) } + here : here
+    }
+
+    /// The nearest line there is.
+    private func select(_ i: Int) {
+        let i = max(min(i, rows.count - 1), 0)
+        if i != selected { selected = i }
+    }
+
+    /// Goes to where the piece is listed and selects it.
+    private func reveal(_ i: Int) {
+        if !rows.contains(.piece(i)) {
+            query = ""
+            folder = pieces[i].folder
+        }
+        select(rows.firstIndex(of: .piece(i)) ?? 0)
+    }
+
+    func search(_ text: String) {
+        guard text != query else { return }
+        query = text
+        select(0)
+    }
+
+    func openFolder(_ i: Int?) {
+        let old = folder
+        folder = i
+        query = ""
+        select(i == nil ? old ?? 0 : 0)
+    }
+
+    func open(_ r: Row) {
+        switch r {
+        case .piece(let i): open(i)
+        case .folder(let i): openFolder(i)
+        }
     }
 
     /// Returns the index in the library, or nil after telling the user what went wrong.
@@ -195,31 +273,101 @@ final class AppModel: ObservableObject {
             return nil
         }
         reload()
-        selected = Int(result)
-        let t = pieces[selected].title
+        let i = Int(result)
+        // Imported while a folder is open: it goes there
+        if isNew, let folder {
+            let p = pieces[i]
+            if let why = edit(i, title: p.title, composer: p.composer, level: p.level, folder: folders[folder]) {
+                say(why, bad: true)
+            }
+        }
+        reveal(i)
+        let t = pieces[i].title
         say(isNew ? tr("Imported “\(t)”", "已导入《\(t)》") : tr("“\(t)” is already in the library", "《\(t)》已在曲库中"))
-        return selected
+        return i
     }
 
     /// "Open in" from another app: import and start right away.
     func openFile(_ url: URL) {
+        editing = nil
+        confirmDelete = nil
         if let i = importFile(url) { open(i) }
     }
 
-    func askDelete(_ p: Piece) {
-        if p.imported { confirmDelete = p } else {
-            say(tr("Built-in pieces cannot be deleted", "内置乐曲不能删除"), bad: true)
+    /// Returns what went wrong, for the user.
+    private func edit(_ i: Int, title: String, composer: String, level: Int, folder: String?) -> String? {
+        var error: UnsafeMutablePointer<CChar>?
+        let ok = sf_library_edit(app, i, title, composer, UInt8(level), folder, &error)
+        reload()
+        return ok ? nil : Self.take(error)
+    }
+
+    /// Changes what the library shows, not the file. Returns what went wrong, for the user.
+    func savePiece(_ i: Int, title: String, composer: String, level: Int, folder: String?) -> String? {
+        if let why = edit(i, title: title, composer: composer, level: level, folder: folder) { return why }
+        editing = nil
+        // Follows the piece only if it is still in sight
+        if let r = rows.firstIndex(of: .piece(i)) { select(r) }
+        say(tr("Saved", "已保存"))
+        return nil
+    }
+
+    /// -1 makes a new folder. Returns what went wrong, for the user.
+    func saveFolder(_ i: Int, name: String) -> String? {
+        var error: UnsafeMutablePointer<CChar>?
+        let at = Int(i < 0 ? sf_folder_add(app, name, &error) : sf_folder_rename(app, i, name, &error))
+        let inside = folder != nil
+        reload()
+        guard at >= 0 else { return Self.take(error) }
+        editing = nil
+        query = ""
+        if inside { folder = at } else { select(at) }
+        say(tr("Saved", "已保存"))
+        return nil
+    }
+
+    /// Folders are not nested: a new one belongs to the first page.
+    func newFolder() {
+        if folder != nil { openFolder(nil) }
+        editing = .folder(-1)
+    }
+
+    func restoreBuiltins() {
+        var error: UnsafeMutablePointer<CChar>?
+        let ok = sf_library_restore(app, &error)
+        reload()
+        if ok { say(tr("The built-in pieces are back", "已恢复内置乐曲")) } else { say(Self.take(error), bad: true) }
+    }
+
+    /// The question before `delete`.
+    func deleting(_ r: Row) -> String {
+        switch r {
+        case .folder(let i) where folders.indices.contains(i):
+            return tr("Delete the folder “\(folders[i])”? Its pieces stay in the library.",
+                      "删除文件夹“\(folders[i])”？里面的乐曲会回到首页。")
+        case .piece(let i) where pieces.indices.contains(i):
+            let t = pieces[i].title
+            return pieces[i].imported
+                ? tr("Remove “\(t)” from the library? Your original file is kept.", "从曲库删除《\(t)》？原始文件不受影响。")
+                : tr("Remove “\(t)” from the library? You can restore it at the end of the list.",
+                     "从曲库删除《\(t)》？以后可以在列表末尾恢复。")
+        default: return ""
         }
     }
 
-    func delete(_ p: Piece) {
+    func delete(_ r: Row) {
         var error: UnsafeMutablePointer<CChar>?
-        if sf_library_remove(app, p.id, &error) {
-            say(tr("Removed from the library", "已从曲库删除"))
-        } else {
-            say(tr("Could not delete: ", "删除失败：") + Self.take(error), bad: true)
+        let ok: Bool, done: String
+        switch r {
+        case .piece(let i):
+            ok = sf_library_remove(app, i, &error)
+            done = tr("Removed from the library", "已从曲库删除")
+        case .folder(let i):
+            ok = sf_folder_remove(app, i, &error)
+            done = tr("Folder deleted", "已删除文件夹")
         }
         reload()
+        if ok { say(done) } else { say(tr("Could not delete: ", "删除失败：") + Self.take(error), bad: true) }
     }
 
     func toggleLanguage() {
@@ -340,7 +488,7 @@ final class AppModel: ObservableObject {
 
     func open(_ i: Int) {
         guard pieces.indices.contains(i), sf_open(app, i) else { return }
-        selected = i
+        reveal(i)
         typing = [:]
         play = PlayInfo(title: pieces[i].title)
         shownPos = -1
@@ -457,7 +605,7 @@ final class AppModel: ObservableObject {
     /// The same keys as in the terminal version. `code` identifies the physical key. Returns
     /// false for keys that mean nothing here.
     func keyDown(_ k: Key, code: Int) -> Bool {
-        guard confirmDelete == nil, !choosingSound else { return false }
+        guard confirmDelete == nil, editing == nil, !choosingSound else { return false }
         switch screen {
         case .library: return libraryKey(k)
         case .play: return playKey(k)
@@ -480,18 +628,25 @@ final class AppModel: ObservableObject {
     }
 
     private func libraryKey(_ k: Key) -> Bool {
-        let n = pieces.count
+        let rows = rows, n = max(rows.count, 1)
+        let row = rows.indices.contains(selected) ? rows[selected] : nil
         switch k {
-        case .up, .char("k"): selected = (selected + n - 1) % n
-        case .down, .char("j"): selected = (selected + 1) % n
-        case .pageUp: selected = max(selected - 10, 0)
-        case .pageDown: selected = min(selected + 10, n - 1)
-        case .home: selected = 0
-        case .end: selected = n - 1
-        case .enter: open(selected)
+        case .up, .char("k"): select((selected + n - 1) % n)
+        case .down, .char("j"): select((selected + 1) % n)
+        case .pageUp: select(selected - 10)
+        case .pageDown: select(selected + 10)
+        case .home: select(0)
+        case .end: select(n - 1)
+        case .enter: if let row { open(row) }
+        case .escape, .left:
+            if !query.isEmpty { search("") } else if folder != nil { openFolder(nil) } else if !searching { return false }
+            leaveSearch()
+        case .char("/"): focusSearch()
+        case .char("e"): editing = row
+        case .char("n"): newFolder()
         case .char("f"): openFree()
         case .char("i"): pickFiles()
-        case .char("d"), .backspace: askDelete(pieces[selected])
+        case .char("d"), .backspace: confirmDelete = row
         case .char("s"): choosingSound = true
         case .char("l"): toggleLanguage()
         default: return false

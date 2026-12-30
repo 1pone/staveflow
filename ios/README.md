@@ -24,6 +24,8 @@ So far the app has been tested in the iOS 17.5 simulator only, not on a real dev
 
 **Library.** Tap a piece to open it. *Import* takes `.mid`, `.midi`, `.musicxml`, `.xml` and `.mxl` files; you can also send a file to Staveflow from another app. *中文* / *English* switches the language.
 
+**Search, folders and editing.** The search field looks at titles, composers and folder names. Use *New folder* to make a folder; a score imported while a folder is open goes there. Swipe a piece to the left, or hold it, to delete it or to edit its title, composer, level and folder. Folders are renamed and deleted the same way; its pieces stay in the library. Built-in pieces you deleted can be restored at the end of the list.
+
 **Piano sounds.** Tap *Sound* (♪) in the library. The upright piano is built in; the Yamaha C5 (86 MB) and Steinway B (68 MB) grands are downloaded when you choose them. You can also import your own `.sf2` soundfont. The choice is remembered, and the trash button frees the space again.
 
 **Playing a score**
@@ -46,12 +48,12 @@ The piano keys can be played at any time. Notes you play are shown in green.
 
 **MIDI keyboards** are found when you connect them, with velocity and the sustain pedal.
 
-**Computer keyboards** use the [same keys as the terminal version](../README.md#usage), except `g`. In free play, ↑ ↓ change the volume, PgUp / PgDn the tempo, and Backspace clears the notes.
+**Computer keyboards** use the [same keys as the terminal version](../README.md#usage), except `g` and `b`. In free play, ↑ ↓ change the volume, PgUp / PgDn the tempo, and Backspace clears the notes.
 
 ## Good to know
 
 - Playback stops when you leave the app or lock the screen.
-- Installed from a .deb, the app shares its library with the command line version: a score deleted in one is gone from the other. Scores are in `~/Library/Application Support/staveflow`, inside the jailbreak root on roothide.
+- Installed from a .deb, the app shares its library with the command line version: a score deleted in one is gone from the other, and folders and edits are the same in both. Scores are in `~/Library/Application Support/staveflow`, inside the jailbreak root on roothide.
 - Installed from the .ipa, scores are in the app's Documents folder, which the Files app shows.
 - The [limits of the staff](../README.md#known-limitations) are those of the terminal version.
 

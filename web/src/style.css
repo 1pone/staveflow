@@ -75,11 +75,11 @@ svg { flex: none; }
 }
 .columns, .wide .open {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 130px 84px 52px 90px;
+  grid-template-columns: minmax(0, 1fr) 130px 84px 52px 80px;
   align-items: center;
   gap: 12px;
 }
-.columns { padding: 0 32px 6px; color: var(--faint); font-size: 13px; }
+.columns { padding: 0 104px 6px 32px; color: var(--faint); font-size: 13px; }
 .scroll { flex: 1; overflow-y: auto; padding: 0 12px env(safe-area-inset-bottom); }
 .library ul { padding: 0; list-style: none; }
 .library li { position: relative; display: flex; margin-bottom: 4px; border-radius: 10px; }
@@ -95,13 +95,31 @@ svg { flex: none; }
 .level { display: flex; gap: 3px; }
 .level i { width: 7px; height: 7px; border-radius: 50%; background: var(--line); }
 .level .full { background: var(--accent); }
-.delete { flex: none; width: 44px; color: var(--faint); }
-/* Over the row, next to "Imported" */
-.wide .delete { position: absolute; right: 10px; top: 6px; height: 44px; width: 40px; }
-.wide li:has(.delete) .open small { padding-right: 32px; }
+.library .open { padding-right: 8px; }
+.library .open:focus-visible { outline-offset: -2px; }
+.delete, .tool { flex: none; width: 44px; color: var(--faint); }
+.wide .tool { width: 38px; }
+.folder { display: flex; align-items: center; gap: 10px; color: var(--accent); }
+.where { display: flex; align-items: center; gap: 4px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tools { display: flex; gap: 12px; padding: 0 20px 10px; }
+.search { display: flex; flex: 1; align-items: center; gap: 8px; min-width: 0; height: 40px; padding-left: 12px; border-radius: 10px; background: var(--panel); color: var(--faint); }
+.search:focus-within { outline: 2px solid var(--accent); }
+.search input { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; background: none; color: var(--text); font: inherit; font-size: 16px; }
+.search input:focus-visible { outline: none; }
+.search input::-webkit-search-cancel-button { display: none; }
+.search button { width: 40px; height: 40px; }
+::placeholder { color: var(--faint); opacity: 1; }
+input, select { user-select: text; -webkit-user-select: text; }
+.path { display: flex; align-items: center; gap: 12px; padding: 0 20px 4px; }
+.path h2 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.path .tool { height: 44px; }
+.empty { padding: 32px 24px 8px; color: var(--faint); text-align: center; }
 .hint { padding: 24px; color: var(--faint); font-size: 13px; text-align: center; }
+.hint:has(button) { padding-bottom: 0; }
+.hint button { font-size: 15px; }
 
 @media (max-width: 379px) {
+  .tools { gap: 6px; padding: 0 12px 10px; }
   .library header { gap: 6px; padding: 10px 12px; }
   .library h1 { font-size: 19px; }
 }
@@ -250,6 +268,23 @@ h2 { font-size: 17px; font-weight: 600; }
 .sounds .good { color: var(--good); }
 .sounds .bad { color: var(--bad); }
 .sounds footer { display: flex; justify-content: space-between; padding: 0 12px; }
+
+.edit { width: 400px; max-width: calc(100vw - 24px); max-height: calc(100dvh - 24px); margin: auto; padding: 20px; border-radius: 14px; }
+.edit::backdrop { background: rgb(0 0 0 / .45); }
+.edit form { display: flex; flex-direction: column; gap: 14px; }
+.edit form > label { display: flex; flex-direction: column; gap: 5px; color: var(--faint); font-size: 13px; }
+.edit input:not([type=radio]), .edit select { width: 100%; height: 44px; padding: 0 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--back); color: var(--text); font: inherit; font-size: 16px; }
+.edit fieldset { display: flex; gap: 6px; padding: 0; border: 0; }
+.edit legend { padding: 0 0 5px; color: var(--faint); font-size: 13px; }
+.edit fieldset label { position: relative; display: grid; flex: 1; place-items: center; height: 40px; border-radius: 10px; background: var(--line); font-size: 15px; cursor: pointer; }
+.edit fieldset label:has(:checked) { background: var(--accent); color: var(--back); font-weight: 600; }
+.edit fieldset label:has(:focus-visible) { outline: 2px solid var(--text); }
+.edit fieldset input { position: absolute; opacity: 0; }
+.edit .bad { color: var(--bad); font-size: 15px; }
+.edit footer { display: flex; align-items: center; gap: 10px; }
+.edit footer button { height: 40px; }
+.edit .destructive { color: var(--bad); }
+.edit .strong { background: var(--accent); color: var(--back); font-weight: 600; }
 
 .alert { width: 320px; max-width: calc(100vw - 32px); margin: auto; padding: 20px; border-radius: 14px; text-align: center; }
 .alert::backdrop { background: rgb(0 0 0 / .45); }

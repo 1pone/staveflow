@@ -43,15 +43,19 @@ struct RootView: View {
         .tint(.accent)
         .persistentSystemOverlaysHidden()
         .sheet(isPresented: $model.choosingSound) { SoundsView(model: model) }
-        .alert(tr("Delete", "删除"), isPresented: Binding(
-            get: { model.confirmDelete != nil }, set: { if !$0 { model.confirmDelete = nil } }),
-            presenting: model.confirmDelete) { p in
-            Button(tr("Delete", "删除"), role: .destructive) { model.delete(p) }
+        .sheet(item: $model.editing, onDismiss: { model.takeKeys() }) { EditView(model: model, row: $0) }
+        .confirmDelete($model.confirmDelete, model) { model.delete($0) }
+    }
+}
+
+extension View {
+    func confirmDelete(_ row: Binding<Row?>, _ model: AppModel, _ delete: @escaping (Row) -> Void) -> some View {
+        alert(tr("Delete", "删除"), isPresented: Binding(
+            get: { row.wrappedValue != nil }, set: { if !$0 { row.wrappedValue = nil } }),
+            presenting: row.wrappedValue) { r in
+            Button(tr("Delete", "删除"), role: .destructive) { delete(r) }
             Button(tr("Cancel", "取消"), role: .cancel) {}
-        } message: { p in
-            Text(tr("Remove “\(p.title)” from the library? Your original file is kept.",
-                    "从曲库删除《\(p.title)》？原始文件不受影响。"))
-        }
+        } message: { r in Text(model.deleting(r)) }
     }
 }
 

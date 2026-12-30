@@ -83,6 +83,7 @@ pub struct SFApp {
     lib: Library,
     /// 曲名、作曲，供 C 端借用
     names: Vec<(CString, CString)>,
+    folders: Vec<CString>,
     screen: Screen,
     link: Link,
     midi: Receiver<MidiMsg>,
@@ -135,6 +136,7 @@ impl SFApp {
         let mut a = SFApp {
             lib,
             names: vec![],
+            folders: vec![],
             screen: Screen::Library,
             link: Link { tx, clock },
             midi,
@@ -168,6 +170,7 @@ impl SFApp {
             .iter()
             .map(|i| (cstring(&i.title), cstring(&i.composer)))
             .collect();
+        self.folders = self.lib.folders().iter().map(|f| cstring(f)).collect();
     }
 
     /// 换了音色后在曲库里试听一小段；正在演奏时不打扰。
@@ -457,6 +460,11 @@ pub unsafe extern "C" fn sf_library_item(app: *mut SFApp, index: usize, out: *mu
         let (Some(it), Some(n)) = (app.lib.items.get(index), app.names.get(index)) else {
             return false;
         };
+        let folder = app
+            .lib
+            .folders()
+            .iter()
+            .position(|f| Some(f) == it.folder.as_ref());
         unsafe {
             put(
                 out,
@@ -466,6 +474,7 @@ pub unsafe extern "C" fn sf_library_item(app: *mut SFApp, index: usize, out: *mu
                     level: it.level.unwrap_or(0),
                     imported: it.path.is_some(),
                     seconds: it.secs,
+                    folder: folder.map_or(-1, |i| i as i32),
                 },
             )
         };
@@ -508,15 +517,111 @@ pub unsafe extern "C" fn sf_library_remove(
     index: usize,
     error: *mut *mut c_char,
 ) -> bool {
-    let r = guard(Err(panicked()), || {
-        let Some(app) = (unsafe { app.as_mut() }) else {
-            return Err(String::new());
-        };
-        app.lib.remove(index).map_err(|e| format!("{e:#}"))?;
-        app.rename();
-        Ok(())
+    unsafe { edit(app, error, |l| l.remove(index)) }.is_some()
+}
+
+/// 改动曲库；失败时写好原因，返回 None。
+#[cfg(feature = "native")]
+unsafe fn edit<R>(
+    app: *mut SFApp,
+    error: *mut *mut c_char,
+    f: impl FnOnce(&mut Library) -> anyhow::Result<R>,
+) -> Option<R> {
+    let r = guard(Err(panicked()), || match unsafe { app.as_mut() } {
+        Some(app) => app.edit_library(f).map_err(|e| format!("{e:#}")),
+        None => Err(String::new()),
     });
-    r.map_err(|e| unsafe { fail(error, &e) }).is_ok()
+    r.map_err(|e| unsafe { fail(error, &e) }).ok()
+}
+
+#[cfg(feature = "native")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sf_library_edit(
+    app: *mut SFApp,
+    index: usize,
+    title: *const c_char,
+    composer: *const c_char,
+    level: u8,
+    folder: *const c_char,
+    error: *mut *mut c_char,
+) -> bool {
+    let [title, composer, folder] = [title, composer, folder].map(|p| unsafe { text(p) });
+    let (title, composer) = (title.unwrap_or(""), composer.unwrap_or(""));
+    unsafe {
+        edit(app, error, |l| {
+            l.edit(index, title, composer, level, folder)
+        })
+    }
+    .is_some()
+}
+
+#[cfg(feature = "native")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sf_library_matches(
+    app: *const SFApp,
+    index: usize,
+    query: *const c_char,
+) -> bool {
+    let query = unsafe { text(query) }.unwrap_or("");
+    view!(app, false, app.lib.matches(index, query))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sf_library_hidden(app: *const SFApp) -> usize {
+    view!(app, 0, app.lib.hidden())
+}
+
+#[cfg(feature = "native")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sf_library_restore(app: *mut SFApp, error: *mut *mut c_char) -> bool {
+    unsafe { edit(app, error, |l| l.restore_builtins()) }.is_some()
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sf_folder_count(app: *const SFApp) -> usize {
+    view!(app, 0, app.folders.len())
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sf_folder_name(app: *const SFApp, index: usize) -> *const c_char {
+    view!(app, std::ptr::null(), {
+        app.folders
+            .get(index)
+            .map_or(std::ptr::null(), |f| f.as_ptr())
+    })
+}
+
+#[cfg(feature = "native")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sf_folder_add(
+    app: *mut SFApp,
+    name: *const c_char,
+    error: *mut *mut c_char,
+) -> i64 {
+    let name = unsafe { text(name) }.unwrap_or("");
+    unsafe { edit(app, error, |l| l.add_folder(name)) }.map_or(-1, |i| i as i64)
+}
+
+#[cfg(feature = "native")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sf_folder_rename(
+    app: *mut SFApp,
+    index: usize,
+    name: *const c_char,
+    error: *mut *mut c_char,
+) -> i64 {
+    let name = unsafe { text(name) }.unwrap_or("");
+    unsafe { edit(app, error, |l| l.rename_folder(index, name)) }.map_or(-1, |i| i as i64)
+}
+
+#[cfg(feature = "native")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sf_folder_remove(
+    app: *mut SFApp,
+    index: usize,
+    error: *mut *mut c_char,
+) -> bool {
+    unsafe { edit(app, error, |l| l.remove_folder(index)) }.is_some()
 }
 
 #[unsafe(no_mangle)]

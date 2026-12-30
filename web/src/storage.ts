@@ -57,3 +57,18 @@ export const loadScores = async (): Promise<[string, Uint8Array][]> =>
   (await scores.all()).map(([n, d]) => [n, new Uint8Array(d)])
 export const saveScore = scores.put
 export const deleteScore = scores.delete
+
+/** Titles, folders and so on that the user changed; the scores themselves stay as they are. */
+export const NOTES = 'staveflow.library'
+export function loadNotes(): string {
+  try { return localStorage.getItem(NOTES) ?? '' } catch { return '' }
+}
+/** Returns whether it could be saved. */
+export function saveNotes(notes: string): boolean {
+  try {
+    localStorage.setItem(NOTES, notes)
+    return true
+  } catch {
+    return false
+  }
+}

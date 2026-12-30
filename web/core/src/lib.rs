@@ -11,7 +11,7 @@ pub mod packet;
 use anyhow::Result;
 use staveflow::{
     audio::{Cmd, Engine, GAIN, Shared, Voice, parse_soundfont},
-    library::{Library, Store, item, load_bytes},
+    library::{Library, Store, load_bytes},
     t,
 };
 use staveflow_core::*;
@@ -84,13 +84,8 @@ fn flag(b: bool) -> f64 {
 /// 失败时返回空指针（内置乐曲损坏，正常不会发生）。
 #[unsafe(no_mangle)]
 pub extern "C" fn web_new() -> *mut Web {
-    // 没有这个目录，所以只有内置乐曲
-    let Ok(lib) = Library::open(Some("/".into())) else {
+    let Ok(lib) = Library::detached() else {
         return null_mut();
-    };
-    let lib = Library {
-        dir: PathBuf::new(),
-        ..lib
     };
     let (app, ends) = SFApp::new(lib);
     Box::into_raw(Box::new(Web {
@@ -140,8 +135,7 @@ pub unsafe extern "C" fn web_restore(
         return false;
     };
     w.kept.0.insert(name.clone(), data.into());
-    w.app
-        .edit_library(|l| l.items.push(item(score, Some(name))));
+    w.app.edit_library(|l| l.put(score, name));
     true
 }
 
@@ -188,7 +182,67 @@ pub unsafe extern "C" fn web_remove(w: &mut Web, i: usize) -> bool {
     }
 }
 
-/// [难度, 是否导入, 秒数]；web_text 是「标题 NUL 作曲」。
+/// 整理曲库：0 改乐曲（文字是「曲名 NUL 作曲 NUL 文件夹」），1 新建文件夹，2 文件夹改名，
+/// 3 删文件夹，4 恢复内置乐曲，5 放回上次的 web_notes。i 是乐曲或文件夹的下标。
+/// 返回文件夹的新下标或 0；失败时是 -1，原因在 web_text。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn web_arrange(
+    w: &mut Web,
+    what: u32,
+    i: usize,
+    level: u8,
+    text: *mut u8,
+    len: usize,
+) -> i32 {
+    let text = String::from_utf8_lossy(&unsafe { take(text, len) }).into_owned();
+    let r = w.app.edit_library(|l| match what {
+        0 => {
+            let mut f = text.split('\0');
+            let mut next = || f.next().unwrap_or("");
+            let (title, composer, folder) = (next(), next(), next());
+            l.edit(i, title, composer, level, Some(folder)).map(|_| 0)
+        }
+        1 => l.add_folder(&text),
+        2 => l.rename_folder(i, &text),
+        3 => l.remove_folder(i).map(|_| 0),
+        4 => l.restore_builtins().map(|_| 0),
+        _ => l.set_notes(&text).map(|_| 0),
+    });
+    match r {
+        Ok(i) => i as i32,
+        Err(e) => {
+            w.say(format!("{e:#}"));
+            -1
+        }
+    }
+}
+
+/// web_text 是整理的结果，由网页保存。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn web_notes(w: &mut Web) {
+    let s = w.app.library().notes();
+    w.say(s);
+}
+
+/// web_text 是用 NUL 分隔的文件夹名。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn web_folders(w: &mut Web) {
+    let s = w.app.library().folders().join("\0");
+    w.say(s);
+}
+
+/// 每首乐曲一个字节：是否与搜索词相符。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn web_find(w: &mut Web, query: *mut u8, len: usize) -> *const u8 {
+    let query = String::from_utf8_lossy(&unsafe { take(query, len) }).into_owned();
+    let l = w.app.library();
+    w.out = (0..l.items.len())
+        .map(|i| l.matches(i, &query).into())
+        .collect();
+    w.out.as_ptr()
+}
+
+/// [难度, 是否导入, 秒数]；web_text 是「标题 NUL 作曲 NUL 文件夹」。
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn web_item(w: &mut Web, i: usize) -> *const f64 {
     let Some(it) = w.app.library().items.get(i) else {
@@ -199,7 +253,8 @@ pub unsafe extern "C" fn web_item(w: &mut Web, i: usize) -> *const f64 {
         flag(it.path.is_some()),
         it.secs,
     ];
-    let s = format!("{}\0{}", it.title, it.composer);
+    let folder = it.folder.as_deref().unwrap_or("");
+    let s = format!("{}\0{}\0{folder}", it.title, it.composer);
     w.say(s);
     w.nums(v)
 }

@@ -109,14 +109,15 @@ fn main() -> Result<()> {
         Some("list") => {
             for i in &lib.items {
                 println!(
-                    "{}\t{}\t{}",
+                    "{}\t{}\t{}\t{}",
                     if i.path.is_some() {
                         tr("Imported", "导入")
                     } else {
                         tr("Built-in", "内置")
                     },
                     i.title,
-                    i.composer
+                    i.composer,
+                    i.folder.as_deref().unwrap_or_default()
                 );
             }
             return Ok(());

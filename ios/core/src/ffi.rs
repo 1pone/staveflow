@@ -92,6 +92,7 @@ pub struct SFItem {
     pub level: u8,
     pub imported: bool,
     pub seconds: f64,
+    pub folder: i32,
 }
 
 #[repr(C)]

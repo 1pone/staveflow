@@ -11,6 +11,7 @@ A piano score player for the terminal, iOS and the browser: a scrolling staff on
 *Chopin, Nocturne in C minor, Op. 48 No. 1, measure 48, in iTerm2.*
 
 - **Score playback**: 5 built-in pieces, plus your own MIDI and MusicXML files.
+- **Your own library**: search it, sort pieces into folders, and change titles, composers and levels.
 - **Free play**: play on a MIDI or computer keyboard and see every note as you play it.
 - **Choice of piano sounds**: an upright piano is included; download a Yamaha C5 or Steinway B grand, or import your own soundfont.
 - **Single binary**: a piano sound, the music font and the built-in pieces are all included.
@@ -83,9 +84,25 @@ Nothing plays automatically; you see what you play. MIDI keyboards are detected 
 
 You can also use the computer keyboard: the `Z`–`M` row is the lower octave and the `Q`–`]` row is the upper one, with black keys on the row above each. Use ← → to change octave, Space for sustain and Tab for the metronome.
 
-### Library and importing
+### Library
 
-Press `i` and type a path, or drag a file into the window. Staveflow keeps its own copy of each imported file. On macOS these are stored in `~/Library/Application Support/staveflow/scores/`; set `STAVEFLOW_HOME` to use another location.
+The library lists your folders first, then the pieces that are in none.
+
+| Key | Action |
+|---|---|
+| Enter | Open the piece or folder |
+| / | Search titles, composers and folder names |
+| e | Edit a piece: title, composer, level (1–5, 0 for none) and folder; or rename a folder |
+| n | New folder |
+| d | Delete the piece or folder |
+| b | Restore the built-in pieces you deleted |
+| Esc | Leave the search or the folder |
+
+Editing never changes the score file. Deleting a folder keeps its pieces. Folders and edits are stored in `library.tsv`, next to `scores`.
+
+### Importing
+
+Press `i` and type a path, or drag a file into the window. While a folder is open, the new piece goes there. Staveflow keeps its own copy of each imported file. On macOS these are stored in `~/Library/Application Support/staveflow/scores/`; set `STAVEFLOW_HOME` to use another location.
 
 Supported formats: `.mid`, `.midi`, `.musicxml`, `.xml` and `.mxl`. MuseScore and most other notation software can export them.
 
@@ -141,6 +158,7 @@ If your terminal does support images but was not detected, run `staveflow --grap
 | `src/engrave.rs` | Staff layout and drawing |
 | `src/keys.rs` | Keyboard layout, waterfall, piano keys |
 | `src/audio.rs` | Synthesizer and sequencer (clocked by the audio callback) |
+| `src/library.rs` `src/shelf.rs` | Library: scores, folders, edits and search |
 | `src/sounds.rs` `assets/sounds.tsv` | Piano sounds: storage and the list of downloads |
 | `src/midi_in.rs` | MIDI keyboard input |
 | `src/gfx.rs` | Terminal image output |

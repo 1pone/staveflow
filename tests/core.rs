@@ -239,8 +239,8 @@ fn import_persists_and_removes_copy_only() {
     let mut l = Library::open(Some(home.clone())).unwrap();
     assert_eq!(l.items.len(), BUILTINS + 1);
     assert_eq!(l.items[BUILTINS].title, "我的 曲子");
-    assert!(l.remove(0).is_err());
     l.remove(BUILTINS).unwrap();
+    assert!(l.remove(BUILTINS).is_err());
     assert!(src.exists());
     assert_eq!(Library::open(Some(home)).unwrap().items.len(), BUILTINS);
 }

@@ -166,7 +166,7 @@ fn import_keep_remove_restore() {
     unsafe {
         let i = std::slice::from_raw_parts(web_item(&mut *t.w, 5), 3);
         assert!(i[1] == 1.0 && i[2] > 30.0);
-        assert!(!web_remove(&mut *t.w, 0));
+        assert!(!web_remove(&mut *t.w, 99));
         assert!(web_remove(&mut *t.w, 5));
         assert_eq!(t.text(), "我的谱.mxl");
         assert_eq!(sf_library_count(t.app()), 6);
@@ -175,6 +175,61 @@ fn import_keep_remove_restore() {
         assert!(r(&other) && !r(b"junk"));
         assert_eq!(sf_library_count(t.app()), 7);
     }
+}
+
+#[test]
+fn arrange_and_put_back() {
+    let t = T::new();
+    let arrange = |t: &T, what, i, level, s: &str| unsafe {
+        web_arrange(&mut *t.w, what, i, level, give(s.as_bytes()), s.len())
+    };
+    let folders = |t: &T| {
+        unsafe { web_folders(&mut *t.w) };
+        t.text()
+    };
+    assert_eq!(arrange(&t, 1, 0, 0, "Bach"), 0);
+    assert_eq!(arrange(&t, 0, 4, 2, "夜曲\0Chopin\0Chopin"), 0);
+    assert_eq!(arrange(&t, 2, 0, 0, "Études"), 1);
+    assert_eq!(folders(&t), "Chopin\0Études");
+    assert_eq!(arrange(&t, 1, 0, 0, "chopin"), -1);
+    assert!(t.text().contains("already"));
+    let name = "a.mxl";
+    let b = asset("scores/minuet-in-g.mxl");
+    assert!(t.import(name, &b) > 5);
+    assert_eq!(arrange(&t, 0, 5, 4, "Mine\0\0Études"), 0);
+    unsafe {
+        let q = "chopin";
+        let f = std::slice::from_raw_parts(web_find(&mut *t.w, give(q.as_bytes()), q.len()), 6);
+        assert_eq!(f, [0, 0, 0, 0, 1, 0]);
+        assert!(web_remove(&mut *t.w, 0) && t.text().is_empty());
+        web_notes(&mut *t.w);
+    }
+    let notes = t.text();
+
+    // 下次打开：先放回整理的结果，再放回文件
+    let t = T::new();
+    assert_eq!(arrange(&t, 5, 0, 0, &notes), 0);
+    unsafe {
+        assert!(web_restore(
+            &mut *t.w,
+            give(name.as_bytes()),
+            name.len(),
+            give(&b),
+            b.len()
+        ));
+        assert_eq!(
+            (sf_library_count(t.app()), sf_library_hidden(t.app())),
+            (5, 1)
+        );
+        assert_eq!(*web_item(&mut *t.w, 4), 4.0);
+        assert_eq!(t.text(), "Mine\0\0Études");
+        web_item(&mut *t.w, 3);
+        assert_eq!(t.text(), "夜曲\0Chopin\0Chopin");
+    }
+    assert_eq!(arrange(&t, 3, 0, 0, ""), 0);
+    assert_eq!(arrange(&t, 4, 0, 0, ""), 0);
+    assert_eq!(folders(&t), "Études");
+    assert_eq!(unsafe { sf_library_count(t.app()) }, 6);
 }
 
 /// 排版会用到的每个字形都在 build.rs 生成的表里。
