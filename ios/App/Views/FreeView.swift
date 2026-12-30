@@ -61,6 +61,7 @@ struct FreeView: View {
                 .frame(height: 56)
                 .padding(.horizontal, 14).padding(.bottom, 4)
             }
+            .onChange(of: wide) { _ in showMore = false }
         }
         .onChange(of: height) { _ in showMore = false } // as in PlayView
     }

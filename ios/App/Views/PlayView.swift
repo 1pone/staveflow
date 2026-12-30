@@ -164,6 +164,8 @@ struct PlayView: View {
             }
         }
         .frame(height: 52)
+        // Without this the sheet of "More" would come back together with its button
+        .onChange(of: wide) { _ in showMore = false }
     }
 
     private var speed: some View {

@@ -20,7 +20,7 @@
 |---|---|---|
 | **终端版** | Mac，在终端窗口里用 | [安装](#安装与运行) |
 | **iPad 版** | 已越狱或能侧载的 iPad、iPhone，支持触摸和 MIDI 键盘 | [说明](ios/README.zh-CN.md) |
-| **网页版** | 有新版浏览器的电脑、平板或手机 | [说明](web/README.zh-CN.md) |
+| **网页版** | 有新版浏览器的电脑、平板或手机 | [打开](https://1pone.github.io/staveflow/) · [说明](web/README.zh-CN.md) |
 
 三个版本使用同一个引擎，功能也一致。本页下面介绍的是终端版。
 
@@ -139,7 +139,7 @@ iPad 版在 [`ios/`](ios/README.zh-CN.md#构建)，网页版在 [`web/`](web/REA
 
 ### 发布新版本
 
-修改 `Cargo.toml` 里的 `version` 并提交，再推送对应的标签，例如 `v0.1.1`。GitHub Actions 会在两种架构的 Mac 上跑测试、编译，然后发布。
+修改 `Cargo.toml` 里的 `version`，在 `ios/core` 和 `web/core` 里也运行 `cargo update -p staveflow --offline`，提交后再推送对应的标签，例如 `v0.1.1`。GitHub Actions 会在两种架构的 Mac 上跑测试、编译，然后发布。iPad 安装包需要用 `ios/build.sh` 和 `packaging/ios/build-deb.sh` 手动构建。网页版的相关改动推送到 `main` 后会自动发布。
 
 ## 素材来源
 

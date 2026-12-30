@@ -4,6 +4,7 @@
 # the newest SDK. Rendered frames and screenshots go to build/shots, or to RENDER_OUT.
 set -euo pipefail
 export RENDER_OUT=${RENDER_OUT-$(cd "$(dirname "$0")/.." && pwd)/build/shots}
+[ -z "$RENDER_OUT" ] || mkdir -p "$RENDER_OUT"
 cd "$(dirname "$0")/.."
 id=$1
 shift

@@ -136,7 +136,17 @@ final class FlowTests: XCTestCase {
             XCTAssertTrue(app.sliders["Volume"].waitForExistence(timeout: 3))
             XCUIDevice.shared.orientation = .landscapeLeft
             sleep(2)
-            XCTAssertTrue(app.sliders["Volume"].waitForNonExistence(within: 3), "turned")
+            let around = app.otherElements["PopoverDismissRegion"]
+            XCTAssertTrue(around.waitForNonExistence(within: 5), "turned")
+            // An iPad on its side has room for the volume in the bar, and no "More"
+            let phone = app.buttons["More"].exists
+            XCTAssertEqual(app.sliders.matching(NSPredicate(format: "label == 'Volume'")).count, phone ? 0 : 1, "turned")
+            XCTAssertTrue(app.buttons["play"].isHittable, "turned")
+            // and stays closed when turned back
+            XCUIDevice.shared.orientation = .portrait
+            sleep(2)
+            XCTAssertFalse(around.exists, "turned back")
+            XCTAssertFalse(app.sliders["Volume"].exists, "turned back")
         }
         XCUIDevice.shared.orientation = .landscapeLeft
         sleep(1)
@@ -144,6 +154,16 @@ final class FlowTests: XCTestCase {
         app.buttons["Free play"].tap()
         XCTAssertTrue(app.buttons["Sustain"].waitForExistence(timeout: 5))
         if app.buttons["More"].exists { try check("More", shows: app.sliders["Volume"], outside: 0.2, "free") }
+        XCUIDevice.shared.orientation = .portrait
+        sleep(1)
+        app.buttons["More"].tap()
+        XCTAssertTrue(app.sliders["Volume"].waitForExistence(timeout: 3))
+        for turn in [UIDeviceOrientation.landscapeLeft, .portrait] {
+            XCUIDevice.shared.orientation = turn
+            sleep(2)
+            XCTAssertFalse(app.otherElements["PopoverDismissRegion"].exists, "free, turned")
+        }
+        XCTAssertFalse(app.sliders["Volume"].exists, "free, turned back")
     }
 
     func testFreePlay() throws {

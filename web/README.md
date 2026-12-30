@@ -4,6 +4,8 @@ English | [简体中文](README.zh-CN.md)
 
 [Staveflow](../README.md) in a browser: the scrolling staff, waterfall and 88-key piano of the [iPad app](../ios/README.md), on a computer, tablet or phone. Nothing to install, and scores you import stay on your device.
 
+**Open it: <https://1pone.github.io/staveflow/>**
+
 ![Chopin's Nocturne in C minor in the web app](../docs/web.png)
 
 ## Browsers

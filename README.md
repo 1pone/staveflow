@@ -20,7 +20,7 @@ The interface is in English by default. Press `l` in the library to switch betwe
 |---|---|---|
 | **Terminal** | Mac, in a terminal window | [Install](#install-and-run) |
 | **iPad app** | Jailbroken or sideloaded iPads and iPhones, with touch and MIDI keyboards | [Guide](ios/README.md) |
-| **Web app** | Any computer, tablet or phone with a modern browser | [Guide](web/README.md) |
+| **Web app** | Any computer, tablet or phone with a modern browser | [Open it](https://1pone.github.io/staveflow/) · [Guide](web/README.md) |
 
 All three use the same engine and have the same features. The rest of this page is about the terminal version.
 
@@ -139,7 +139,7 @@ The iPad app is in [`ios/`](ios/README.md#build) and the web app in [`web/`](web
 
 ### Releasing
 
-Update `version` in `Cargo.toml`, commit, then push a matching tag such as `v0.1.1`. GitHub Actions runs the tests on both Mac architectures, builds the binaries and publishes the release.
+Update `version` in `Cargo.toml`, run `cargo update -p staveflow --offline` in `ios/core` and `web/core` as well, commit, then push a matching tag such as `v0.1.1`. GitHub Actions runs the tests on both Mac architectures, builds the Mac binaries and publishes the release. The iPad packages are built by hand with `ios/build.sh` and `packaging/ios/build-deb.sh`. The web app is published after every push to `main` that changes it.
 
 ## Credits
 

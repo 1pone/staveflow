@@ -5,6 +5,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 version=${1:-$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)}
+# Keep the folders of this Mac out of the programs that are given to others
+cargo_home=${CARGO_HOME:-$HOME/.cargo}
+export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$cargo_home=/cargo --remap-path-prefix=$PWD=/staveflow"
+export CFLAGS="${CFLAGS:-} -ffile-prefix-map=$cargo_home=/cargo -ffile-prefix-map=$PWD=/staveflow"
 IPHONEOS_DEPLOYMENT_TARGET=14.0 cargo build --release --locked --bin staveflow \
   --target aarch64-apple-ios --target-dir target/ios
 out=target/ipad

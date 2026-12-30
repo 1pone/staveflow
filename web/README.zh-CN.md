@@ -4,6 +4,8 @@
 
 在浏览器里使用 [Staveflow](../README.zh-CN.md)：滚动五线谱、瀑布图和 88 键钢琴，界面与 [iPad 版](../ios/README.zh-CN.md)一致，电脑、平板、手机都能用。不用安装，导入的乐谱只留在你的设备上。
 
+**打开：<https://1pone.github.io/staveflow/>**
+
 ![网页版里的肖邦 C 小调夜曲](../docs/web.png)
 
 ## 浏览器
