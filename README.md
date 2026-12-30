@@ -121,6 +121,8 @@ cargo test --release
 cargo run --release --example snapshot -- 4 /tmp/nocturne 3 231   # export staff PNGs and a WAV without a terminal
 ```
 
+The iPad app lives in [`ios/`](ios/README.md) and uses the same engine.
+
 ### Releasing
 
 Update `version` in `Cargo.toml`, commit, then push a matching tag such as `v0.1.1`. GitHub Actions runs the tests on both Mac architectures, builds the binaries and publishes the release.

@@ -1,0 +1,64 @@
+name: Staveflow
+options:
+  bundleIdPrefix: io.github.1pone
+  deploymentTarget:
+    iOS: "15.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    MARKETING_VERSION: "0.1.0" # build.sh passes the version from Cargo.toml
+    CURRENT_PROJECT_VERSION: "1"
+    SWIFT_VERSION: "5.0"
+    ARCHS: arm64
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+targets:
+  Staveflow:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+        excludes: [Info.plist]
+    dependencies:
+      - framework: build/StaveflowCore.xcframework
+        embed: false
+      # Used by the audio and MIDI crates inside the core
+      - sdk: AudioToolbox.framework
+      - sdk: AVFAudio.framework
+      - sdk: CoreAudio.framework
+      - sdk: CoreMIDI.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.1pone.staveflow.app
+        INFOPLIST_FILE: App/Info.plist
+        TARGETED_DEVICE_FAMILY: "1,2"
+        DEAD_CODE_STRIPPING: YES
+        OTHER_SWIFT_FLAGS: "$(inherited) -file-prefix-map $(SRCROOT)=/staveflow/ios"
+  StaveflowTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [Tests]
+    dependencies:
+      - target: Staveflow
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.1pone.staveflow.tests
+        GENERATE_INFOPLIST_FILE: YES
+  StaveflowUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies:
+      - target: Staveflow
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.1pone.staveflow.uitests
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  Staveflow:
+    build:
+      targets:
+        Staveflow: all
+        StaveflowTests: [test]
+        StaveflowUITests: [test]
+    test:
+      targets: [StaveflowTests, StaveflowUITests]

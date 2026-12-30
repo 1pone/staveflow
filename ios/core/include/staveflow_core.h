@@ -1,0 +1,228 @@
+// C interface to the Staveflow engine (implemented in ios/core/src/lib.rs).
+//
+// Threads
+//   SFApp     main thread only.
+//   SFRender  one audio thread at a time; never waits for the other handles.
+//   SFMidi    any thread.
+// The three are independent: they may be freed in any order, once nobody uses them.
+//
+// Memory
+//   char * results belong to the caller: release them with sf_string_free.
+//   Pointers inside structs are borrowed from the handle; each function says for how long.
+//
+// Every function accepts NULL handles (it then does nothing), and a failure inside the
+// engine never unwinds into the caller.
+//
+// Times called "host" are seconds on the mach_absolute_time clock (CACurrentMediaTime()).
+
+#ifndef STAVEFLOW_CORE_H
+#define STAVEFLOW_CORE_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct SFApp SFApp;
+typedef struct SFRender SFRender;
+typedef struct SFMidi SFMidi;
+
+// ---- Geometry ----
+// Distances are in staff spaces; y = 0 is the top line of the upper staff, growing downwards.
+
+enum {
+    SF_GLYPH = 0, // a: x, y (baseline), scale
+    SF_LINE = 1,  // a: x0, y0, x1, y1, thickness (either vertical or horizontal)
+    SF_BEAM = 2,  // a: left x, y, right x, y, thickness (extends down from y)
+    SF_TIE = 3,   // a: x0, x1, y, height of the control points (negative curves up)
+    SF_KIND_MASK = 3,
+    SF_TINTED = 4,     // changes colour with playback, see start/end
+    SF_LEFT_HAND = 8,  // otherwise right hand
+    SF_FAINT = 16,     // drawn in the staff colour
+};
+
+typedef struct {
+    float x0, x1;     // horizontal extent, for culling
+    float a[5];       // see the kinds above
+    uint32_t glyph;   // Unicode code point in Bravura
+    float start, end; // ticks during which it sounds
+    uint32_t flags;
+    uint32_t pad;
+} SFPrim;
+
+// A note in the waterfall. Seconds from the start of the piece (or, for free play, seconds
+// before now). Sorted: white keys first, then black; by start within each.
+typedef struct {
+    float x, width; // in keyboard units, see sf_key_span
+    float start, end;
+    float room; // start of the next note on the same key, INFINITY if there is none
+    uint32_t left_hand, black, midi;
+} SFBlock;
+
+typedef struct {
+    const SFPrim *prims; // sorted by x0
+    size_t prim_count;
+    float max_width; // widest prim: x1 - x0
+    float bass_y;    // top line of the lower staff
+    float top, bottom;
+    const SFBlock *blocks;
+    size_t block_count, white_count;
+    float max_seconds; // longest block
+    const double *bars; // start of every measure in seconds, then the end of the piece
+    size_t bar_count;
+    uint8_t low_key, high_key; // range used by the piece
+} SFGeometry;
+
+// The keyboard is SF_KEYBOARD_UNITS wide; keys are MIDI notes 21...108.
+enum { SF_KEYBOARD_UNITS = 312, SF_WHITE_KEYS = 52 };
+bool sf_key_span(uint8_t midi, float *x, float *width, bool *black);
+
+// ---- App ----
+
+// `home` holds the "scores" folder and the language setting; it is created when needed.
+// On failure returns NULL and, if `error` is not NULL, sets it to a message.
+SFApp *sf_app_new(const char *home, uint32_t sample_rate, SFRender **render, SFMidi **midi,
+                  char **error);
+void sf_app_free(SFApp *app);
+void sf_render_free(SFRender *render);
+void sf_midi_free(SFMidi *midi);
+void sf_string_free(char *s);
+
+// Language of the messages made by the engine: 0 English, 1 Chinese.
+// Loading returns -1 if nothing was saved yet.
+int32_t sf_language_load(const char *home);
+void sf_language_set(bool chinese);
+bool sf_language_save(const char *home);
+
+// Bravura, for the glyph atlas. Static data.
+const uint8_t *sf_font_data(size_t *length);
+
+// ---- Library ----
+
+typedef struct {
+    const char *title, *composer; // valid until the library changes
+    uint8_t level;                // 1...5, 0 if unknown
+    bool imported;
+    double seconds;
+} SFItem;
+
+size_t sf_library_count(const SFApp *app);
+bool sf_library_item(SFApp *app, size_t index, SFItem *out);
+// Returns the index, or -1 and a message. `is_new` is false if the file was already there.
+int64_t sf_library_import(SFApp *app, const char *path, bool *is_new, char **error);
+bool sf_library_remove(SFApp *app, size_t index, char **error);
+// Names of the files that could not be read, or NULL.
+char *sf_library_broken(const SFApp *app);
+
+// ---- Screens ----
+
+bool sf_open(SFApp *app, size_t index);
+void sf_open_free_play(SFApp *app);
+void sf_close(SFApp *app); // back to the library; silences everything
+
+// Call once per frame. `host` is when the frame will be visible, `latency` the time from the
+// audio clock to the ear (AVAudioSession.outputLatency).
+void sf_update(SFApp *app, double host, double latency);
+// Colour of each of the 128 keys: 0 up, 1 right hand, 2 left hand, 3 played by the user.
+void sf_keys(const SFApp *app, uint8_t out[128]);
+// Whether the picture changes by itself.
+bool sf_busy(const SFApp *app);
+
+void sf_set_volume(SFApp *app, int32_t percent); // 0...150
+int32_t sf_volume(const SFApp *app);
+
+// The user plays a key. Calls nest: a key held twice sounds until the second release.
+void sf_press(SFApp *app, uint8_t midi, uint8_t velocity, double host);
+void sf_release(SFApp *app, uint8_t midi, double host);
+void sf_release_all(SFApp *app, double host);
+// Semitones above the lowest C for a key of a US computer keyboard, or -1; and the reverse.
+int32_t sf_typing_offset(uint32_t character);
+uint32_t sf_typing_label(int32_t offset);
+
+// ---- Score playback ----
+
+typedef struct {
+    double pos, end; // seconds at normal speed
+    double tick;
+    float scroll_x; // where the playhead is, in staff spaces
+    uint32_t measure, measure_count; // measure counts from 0
+    double bpm; // speed included
+    double speed;
+    double window; // seconds shown in the waterfall
+    double loop_start, loop_end;
+    bool playing, metronome;
+    bool mute_right, mute_left;
+    uint8_t loop; // 0 off, 1 only the start is set, 2 on
+} SFPlayState;
+
+bool sf_play_state(const SFApp *app, SFPlayState *out);
+// Valid until the piece is closed.
+bool sf_geometry(const SFApp *app, SFGeometry *out);
+// Clefs, key and time signature that stay at the left. Valid until the next call.
+const SFPrim *sf_header(SFApp *app, uint32_t measure, size_t *count, float *width);
+
+void sf_play(SFApp *app, bool playing);
+void sf_seek(SFApp *app, double seconds);
+void sf_seek_measure(SFApp *app, int64_t measure);
+void sf_step_measure(SFApp *app, int32_t delta);
+// Dragging: playback is suspended between begin and end.
+void sf_scrub_begin(SFApp *app);
+void sf_scrub_to(SFApp *app, double seconds);
+void sf_scrub_to_x(SFApp *app, float scroll_x);
+void sf_scrub_end(SFApp *app);
+void sf_set_speed(SFApp *app, double speed); // 0.2...2
+void sf_set_window(SFApp *app, double seconds); // 1...12
+void sf_set_mute(SFApp *app, bool left_hand, bool mute);
+void sf_toggle_loop(SFApp *app); // start, then end, then off
+void sf_set_metronome(SFApp *app, bool on);
+
+// ---- Free play ----
+
+typedef struct {
+    uint8_t base; // the C where the computer keyboard starts
+    double bpm;
+    bool metronome, sustain;
+    size_t note_count;
+} SFFreeState;
+
+typedef struct {
+    const SFPrim *prims; // x relative to the playhead; colour with tick = 0
+    size_t prim_count;
+    const SFBlock *blocks; // seconds before now
+    size_t block_count;
+    float bass_y, top, bottom;
+} SFLiveGeometry;
+
+bool sf_free_state(const SFApp *app, SFFreeState *out);
+// Notes that are still within `staff_seconds` / `fall_seconds`. Valid until the next call.
+bool sf_live_geometry(SFApp *app, double host, double staff_seconds, double fall_seconds,
+                      SFLiveGeometry *out);
+void sf_free_octave(SFApp *app, int32_t delta);
+void sf_free_sustain(SFApp *app, bool on);
+void sf_free_metronome(SFApp *app, bool on, double bpm); // 30...240
+void sf_free_clear(SFApp *app);
+
+// ---- Audio thread ----
+
+// Fills `frames` samples per channel; `right` may be NULL for mono. `host` is when the first
+// sample is played.
+void sf_render(SFRender *render, double host, float *left, float *right, uint32_t frames);
+
+// ---- MIDI thread ----
+
+// One complete MIDI 1.0 message.
+void sf_midi_message(const SFMidi *midi, const uint8_t *bytes, size_t length);
+// A keyboard was unplugged: release everything it held. Main thread.
+void sf_midi_lost(SFApp *app, double host);
+
+#ifdef __cplusplus
+}
+#endif
+
+_Static_assert(sizeof(SFPrim) == 48, "SFPrim layout is shared with Rust and Metal");
+_Static_assert(sizeof(SFBlock) == 32, "SFBlock layout is shared with Rust and Metal");
+
+#endif

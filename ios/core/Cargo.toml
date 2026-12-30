@@ -1,0 +1,27 @@
+[package]
+name = "staveflow-ios"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+description = "C interface to the Staveflow engine for the iPad app"
+license = "MIT"
+publish = false
+
+[lib]
+name = "staveflow_core"
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+anyhow = "1.0.105"
+staveflow = { path = "../.." }
+
+# 独立的工作区：不影响根目录终端版的构建和发布
+[workspace]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = "debuginfo"
+
+[profile.dev.package."*"]
+opt-level = 3

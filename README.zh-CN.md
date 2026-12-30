@@ -121,6 +121,8 @@ cargo test --release
 cargo run --release --example snapshot -- 4 /tmp/nocturne 3 231   # 不开终端，导出谱面 PNG 和 WAV
 ```
 
+iPad 应用在 [`ios/`](ios/README.md) 目录，使用同一个引擎。
+
 ### 发布新版本
 
 修改 `Cargo.toml` 里的 `version` 并提交，再推送对应的标签，例如 `v0.1.1`。GitHub Actions 会在两种架构的 Mac 上跑测试、编译，然后发布。
