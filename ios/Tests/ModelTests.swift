@@ -185,12 +185,13 @@ final class ModelTests: XCTestCase {
     func testNarrowWindows() throws {
         for (name, size) in [("split", CGSize(width: 320, height: 1100)), ("half", CGSize(width: 590, height: 800)),
                              ("phone", CGSize(width: 667, height: 375))] {
-            for screen in ["library", "play", "free"] {
+            for screen in ["library", "play", "folded", "free"] {
                 switch screen {
-                case "play": model.open(4)
+                case "play", "folded": model.open(4)
                 case "free": model.openFree()
                 default: model.close()
                 }
+                model.folded = screen == "folded"
                 let host = UIHostingController(rootView: RootView(model: model))
                 let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
                 let w = UIWindow(windowScene: scene)
@@ -206,6 +207,7 @@ final class ModelTests: XCTestCase {
                 try image.pngData()!.write(to: URL(fileURLWithPath: dir).appendingPathComponent("narrow-\(name)-\(screen).png"))
             }
         }
+        model.folded = false
         model.close()
     }
 }

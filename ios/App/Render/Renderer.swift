@@ -72,16 +72,20 @@ struct StageLayout: Equatable {
     var scale: CGFloat = 2
     var staff = CGRect.zero, fall = CGRect.zero, piano = CGRect.zero
 
-    init(points: CGSize, scale: CGFloat, free: Bool) {
+    /// `panel` is the height of controls that lie over the bottom, and `folded` how far they have
+    /// moved away, from 0 to 1. The space they leave goes to the staff alone.
+    init(points: CGSize, scale: CGFloat, free: Bool, panel: CGFloat = 0, folded: CGFloat = 0) {
         self.scale = scale
         size = CGSize(width: (points.width * scale).rounded(), height: (points.height * scale).rounded())
-        let portrait = size.height > size.width
+        let base = max(size.height - (panel * scale).rounded(), 0)
+        let extra = ((size.height - base) * folded).rounded()
+        let portrait = base > size.width
         // Free play needs keys that are long enough to play on
         let (a, b): (CGFloat, CGFloat) = free ? (0.34, 0.62) : portrait ? (0.36, 0.76) : (0.42, 0.75)
-        let y1 = (size.height * a).rounded(), y2 = (size.height * b).rounded()
+        let y1 = (base * a).rounded() + extra, y2 = (base * b).rounded() + extra
         staff = CGRect(x: 0, y: 0, width: size.width, height: y1)
         fall = CGRect(x: 0, y: y1, width: size.width, height: y2 - y1)
-        piano = CGRect(x: 0, y: y2, width: size.width, height: size.height - y2)
+        piano = CGRect(x: 0, y: y2, width: size.width, height: base + extra - y2)
     }
 }
 

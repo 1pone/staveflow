@@ -48,12 +48,13 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     func sceneWillResignActive(_ scene: UIScene) { try? Self.model.get().releaseAll() }
 }
 
-/// For screenshots and measurements: -open <n>, -free, -seek <s>, -play, -perf, -lang en|zh.
+/// For screenshots and measurements: -open <n>, -free, -seek <s>, -play, -perf, -lang en|zh, -folded yes|no.
 enum LaunchOptions {
     static func apply(to m: AppModel) {
         let a = ProcessInfo.processInfo.arguments
         func value(_ k: String) -> String? { a.firstIndex(of: k).flatMap { a.indices.contains($0 + 1) ? a[$0 + 1] : nil } }
         if let l = value("-lang"), (l == "zh") != Lang.zh { m.toggleLanguage() }
+        if let f = value("-folded") { m.folded = f == "yes" }
         if a.contains("-free") { m.openFree() }
         guard let i = value("-open").flatMap(Int.init) else { return }
         m.open(i)

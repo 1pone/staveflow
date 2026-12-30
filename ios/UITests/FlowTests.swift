@@ -5,7 +5,7 @@ final class FlowTests: XCTestCase {
 
     override func setUp() {
         continueAfterFailure = false
-        app.launchArguments = ["-lang", "en"]
+        app.launchArguments = ["-lang", "en", "-folded", "no"]
     }
 
     override func tearDown() { XCUIDevice.shared.orientation = .portrait }
@@ -69,6 +69,83 @@ final class FlowTests: XCTestCase {
         XCTAssertTrue(app.buttons["piece-0"].waitForExistence(timeout: 3))
     }
 
+    func testFoldingTheControls() throws {
+        app.launch() // rotating first makes XCTest lose the launch arguments
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.buttons["piece-4"].tap()
+        XCTAssertTrue(app.buttons["Hide controls"].waitForExistence(timeout: 5))
+        let progress = app.otherElements["progress"], stage = app.otherElements["stage"]
+        try shot("unfolded")
+        app.buttons["Hide controls"].tap()
+        XCTAssertTrue(app.buttons["Show controls"].waitForExistence(timeout: 3))
+        sleep(1)
+        XCTAssertFalse(progress.exists)
+        XCTAssertFalse(app.buttons["Metronome"].exists)
+        app.buttons["play"].tap()
+        XCTAssertEqual(app.buttons["play"].label, "Pause")
+        sleep(1)
+        try shot("folded")
+        app.buttons["play"].tap()
+        XCTAssertEqual(app.buttons["play"].label, "Play")
+        // The staff still takes a drag
+        let before = measure()
+        stage.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.2))
+            .press(forDuration: 0.05, thenDragTo: stage.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.2)))
+        XCTAssertGreaterThan(measure(), before)
+
+        // Remembered for the next piece, and after a restart
+        app.buttons["back"].tap()
+        app.buttons["piece-0"].tap()
+        XCTAssertTrue(app.buttons["Show controls"].waitForExistence(timeout: 3))
+        app.terminate()
+        app.launchArguments = ["-lang", "en"]
+        app.launch()
+        app.buttons["piece-4"].tap()
+        XCTAssertTrue(app.buttons["Show controls"].waitForExistence(timeout: 5))
+        app.buttons["Show controls"].tap()
+        XCTAssertTrue(progress.waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["Hide controls"].exists)
+    }
+
+    /// Every small window can be closed again, also on a phone on its side.
+    func testSmallWindowsClose() throws {
+        app.launch() // rotating first makes XCTest lose the launch arguments
+        XCUIDevice.shared.orientation = .landscapeLeft
+        func check(_ button: String, shows: XCUIElement, outside: Double, _ name: String) throws {
+            app.buttons[button].tap()
+            XCTAssertTrue(shows.waitForExistence(timeout: 3), name)
+            sleep(1)
+            try shot("window-\(name)")
+            if app.buttons["Done"].exists { app.buttons["Done"].tap() } else {
+                app.coordinate(withNormalizedOffset: CGVector(dx: outside, dy: 0.5)).tap()
+            }
+            XCTAssertTrue(shows.waitForNonExistence(within: 3), name)
+            XCTAssertTrue(app.buttons[button].isHittable, name)
+        }
+        sleep(1) // the rotation
+        app.buttons["piece-3"].tap()
+        XCTAssertTrue(app.buttons["measure"].waitForExistence(timeout: 5))
+        try check("measure", shows: app.buttons["+8"], outside: 0.8, "jump")
+        // Where there is room these controls are in the bar
+        if app.buttons["More"].exists { try check("More", shows: app.sliders["Volume"], outside: 0.2, "play") }
+        // Opened upright, then turned: closes by itself
+        XCUIDevice.shared.orientation = .portrait
+        sleep(1)
+        if app.buttons["More"].exists {
+            app.buttons["More"].tap()
+            XCTAssertTrue(app.sliders["Volume"].waitForExistence(timeout: 3))
+            XCUIDevice.shared.orientation = .landscapeLeft
+            sleep(2)
+            XCTAssertTrue(app.sliders["Volume"].waitForNonExistence(within: 3), "turned")
+        }
+        XCUIDevice.shared.orientation = .landscapeLeft
+        sleep(1)
+        app.buttons["back"].tap()
+        app.buttons["Free play"].tap()
+        XCTAssertTrue(app.buttons["Sustain"].waitForExistence(timeout: 5))
+        if app.buttons["More"].exists { try check("More", shows: app.sliders["Volume"], outside: 0.2, "free") }
+    }
+
     func testFreePlay() throws {
         app.launch() // rotating first makes XCTest lose the launch arguments
         XCUIDevice.shared.orientation = .landscapeLeft
@@ -127,5 +204,12 @@ final class FlowTests: XCTestCase {
         app.typeKey("e", modifierFlags: [])
         XCTAssertTrue(app.buttons["Clear"].isEnabled)
         try shot("free-keyboard")
+    }
+}
+
+private extension XCUIElement {
+    func waitForNonExistence(within seconds: Double) -> Bool {
+        let e = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: self)
+        return XCTWaiter.wait(for: [e], timeout: seconds) == .completed
     }
 }

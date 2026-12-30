@@ -79,6 +79,24 @@ final class RenderTests: XCTestCase {
         return peak
     }
 
+    func testFoldedControlsGiveTheirSpaceToTheStaff() {
+        for size in [CGSize(width: 667, height: 331), CGSize(width: 390, height: 700), CGSize(width: 1194, height: 780)] {
+            let plain = StageLayout(points: CGSize(width: size.width, height: size.height - 88), scale: 2, free: false)
+            let open = StageLayout(points: size, scale: 2, free: false, panel: 88)
+            let half = StageLayout(points: size, scale: 2, free: false, panel: 88, folded: 0.5)
+            let folded = StageLayout(points: size, scale: 2, free: false, panel: 88, folded: 1)
+            // Unfolded, everything is where it is without a panel
+            XCTAssertEqual([open.staff, open.fall, open.piano], [plain.staff, plain.fall, plain.piano])
+            for (l, extra) in [(half, 88.0), (folded, 176.0)] {
+                XCTAssertEqual(l.staff.height, open.staff.height + extra)
+                XCTAssertEqual(l.fall.height, open.fall.height)
+                XCTAssertEqual(l.piano.height, open.piano.height)
+                XCTAssertEqual(l.piano.maxY, open.piano.maxY + extra)
+            }
+            XCTAssertEqual(folded.piano.maxY, folded.size.height)
+        }
+    }
+
     func testEveryBuiltInPieceOpensRendersAndSounds() throws {
         let r = try renderer()
         // With this height the staff is 380 pixels high, like the snapshot example

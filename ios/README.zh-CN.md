@@ -34,6 +34,7 @@
 | 单手练习 | 点“左手”或“右手”让它静音，自己来弹 |
 | 循环一段 | 在起点点一次循环按钮，终点再点一次，第三次取消 |
 | 速度恢复 100% | 点百分比数字 |
+| 给谱面留更多空间 | 点时间旁边的箭头收起播放条。瀑布上会留一个播放按钮，点旁边的箭头可以重新展开 |
 
 屏幕上的琴键随时可以弹，自己弹的音显示为绿色。
 
@@ -61,6 +62,6 @@ ios/build.sh        # 还需要 Xcode、xcodegen 和 dpkg-deb
 
 上面三个文件会生成在 `ios/build`，模拟器版在 `ios/build/products/Release-iphonesimulator/Staveflow.app`（用 `xcrun simctl install booted <路径>` 安装）。
 
-`ios/build.sh test <模拟器 id>` 运行 Swift 测试；在 `ios/core` 里运行 `cargo test` 测试 C 接口。
+`ios/build.sh test <模拟器 id>` 运行 Swift 测试，要用 iPad 模拟器，因为手机上有些按钮收在“更多”里；在 `ios/core` 里运行 `cargo test` 测试 C 接口。
 
 代码结构和调试参数见[英文说明](README.md#how-it-works)。

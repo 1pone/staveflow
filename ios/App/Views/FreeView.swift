@@ -3,6 +3,7 @@ import SwiftUI
 struct FreeView: View {
     @ObservedObject var model: AppModel
     @State private var showMore = false
+    @Environment(\.verticalSizeClass) private var height
 
     private var f: FreeInfo { model.free }
 
@@ -53,7 +54,7 @@ struct FreeView: View {
                                 }
                                 .padding(24).frame(minWidth: 300)
                                 .foregroundColor(.text)
-                                .smallSheet()
+                                .smallSheet(short: height == .compact)
                             }
                     }
                 }
@@ -61,6 +62,7 @@ struct FreeView: View {
                 .padding(.horizontal, 14).padding(.bottom, 4)
             }
         }
+        .onChange(of: height) { _ in showMore = false } // as in PlayView
     }
 
     private var tempo: some View {

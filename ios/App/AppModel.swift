@@ -51,6 +51,10 @@ final class AppModel: ObservableObject {
     @Published var confirmDelete: Piece?
     /// A computer keyboard is attached: its keys are printed on the piano.
     @Published var hasKeyboard = false
+    /// The controls under a score are folded away, which leaves more room for the staff.
+    @Published var folded = UserDefaults.standard.bool(forKey: "controlsFolded") {
+        didSet { UserDefaults.standard.set(folded, forKey: "controlsFolded") }
+    }
     let clock = PlayClock()
 
     /// Shows the file picker; set by the root view controller.

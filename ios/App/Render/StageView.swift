@@ -17,6 +17,11 @@ final class StageView: UIView {
     private var touches: [ObjectIdentifier: Finger] = [:]
     private var pinch: (distance: CGFloat, window: Double)?
     private var scrubbing = false
+    /// Height of the controls over the bottom edge, and whether they are folded away.
+    private let panel: CGFloat
+    private var folded: Bool
+    private var foldStart: Double?
+    static let foldSeconds = 0.28
     let stats = FrameStats()
 
     private struct Finger {
@@ -30,7 +35,9 @@ final class StageView: UIView {
         var origin = 0.0
     }
 
-    init(model: AppModel, renderer: Renderer) {
+    init(model: AppModel, renderer: Renderer, panel: CGFloat = 0, folded: Bool = false) {
+        self.panel = panel
+        self.folded = folded
         self.model = model
         self.renderer = renderer
         super.init(frame: .zero)
@@ -83,15 +90,37 @@ final class StageView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         guard let window, bounds.width > 0, bounds.height > 0 else { return }
-        layout = StageLayout(points: bounds.size, scale: window.screen.scale, free: geometry == nil)
+        arrange(folded: folded ? 1 : 0)
         (layer as! CAMetalLayer).drawableSize = layout.size
         link?.isPaused = false
+    }
+
+    private func arrange(folded: CGFloat) {
+        layout = StageLayout(points: bounds.size, scale: window?.screen.scale ?? layout.scale,
+                             free: geometry == nil, panel: panel, folded: folded)
+    }
+
+    /// Makes room for the staff, or gives it back, while the controls slide.
+    func setFolded(_ on: Bool) {
+        guard on != folded else { return }
+        folded = on
+        foldStart = CACurrentMediaTime()
+        link?.isPaused = false
+    }
+
+    private func animateFold(_ now: Double) {
+        guard let start = foldStart else { return }
+        let t = min(max((now - start) / Self.foldSeconds, 0), 1)
+        let eased = CGFloat(t * t * (3 - 2 * t))
+        arrange(folded: folded ? eased : 1 - eased)
+        if t == 1 { foldStart = nil }
     }
 
     private func frame(_ l: CADisplayLink) {
         let t0 = CACurrentMediaTime()
         // Keep going for what is under the fingers as well
-        if !model.advance(to: l.targetTimestamp) && touches.isEmpty { l.isPaused = true }
+        if !model.advance(to: l.targetTimestamp) && touches.isEmpty && foldStart == nil { l.isPaused = true }
+        animateFold(l.targetTimestamp)
         guard layout.size.width > 0 else { return }
         let f = makeFrame(host: l.targetTimestamp)
         let t1 = CACurrentMediaTime()
@@ -251,6 +280,8 @@ final class FrameStats {
 
 struct Stage: UIViewRepresentable {
     let model: AppModel
+    var panel: CGFloat = 0
+    var folded = false
     static let renderer = MTLCreateSystemDefaultDevice().flatMap(Renderer.init)
 
     func makeUIView(context: Context) -> UIView {
@@ -261,7 +292,7 @@ struct Stage: UIViewRepresentable {
             l.textAlignment = .center
             return l
         }
-        return StageView(model: model, renderer: r)
+        return StageView(model: model, renderer: r, panel: panel, folded: folded)
     }
-    func updateUIView(_ v: UIView, context: Context) {}
+    func updateUIView(_ v: UIView, context: Context) { (v as? StageView)?.setFolded(folded) }
 }

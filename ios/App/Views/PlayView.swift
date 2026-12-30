@@ -4,6 +4,10 @@ struct PlayView: View {
     @ObservedObject var model: AppModel
     @State private var showJump = false
     @State private var showMore = false
+    @Environment(\.verticalSizeClass) private var height
+
+    /// Height of everything below the piano.
+    private static let panel: CGFloat = 88
 
     private var p: PlayInfo { model.play }
 
@@ -14,11 +18,76 @@ struct PlayView: View {
             let tight = g.size.width < 440
             VStack(spacing: 0) {
                 top(roomy: roomy, tight: tight).padding(.horizontal, 14)
-                Stage(model: model)
-                Progress(model: model, clock: model.clock).padding(.horizontal, 14)
-                bottom(wide: wide, roomy: roomy, tight: tight).padding(.horizontal, 14).padding(.bottom, 4)
+                ZStack(alignment: .bottom) {
+                    Stage(model: model, panel: Self.panel, folded: model.folded)
+                    if model.folded {
+                        floating.transition(.opacity).zIndex(1)
+                    } else {
+                        VStack(spacing: 0) {
+                            HStack(spacing: 6) {
+                                Progress(model: model, clock: model.clock)
+                                fold(tr("Hide controls", "收起播放条"), "chevron.down", true, height: 32)
+                            }
+                            bottom(wide: wide, roomy: roomy, tight: tight).padding(.bottom, 4)
+                        }
+                        .padding(.leading, 14).padding(.trailing, 8)
+                        .frame(height: Self.panel)
+                        .background(Color.back)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                        .zIndex(1) // while it leaves it would otherwise be behind the stage
+                    }
+                }
+                .clipped()
             }
         }
+        // An open sheet would fill the screen after the turn, with no way to close it
+        .onChange(of: height) { _ in (showJump, showMore) = (false, false) }
+    }
+
+    /// What is left of the controls when they are folded: over the waterfall, clear of the keys.
+    private var floating: some View {
+        GeometryReader { g in
+            let piano = StageLayout(points: g.size, scale: 1, free: false, panel: Self.panel, folded: 1).piano
+            HStack(spacing: 10) {
+                fold(tr("Show controls", "展开播放条"), "chevron.up", false, height: 44)
+                    .background(Circle().fill(Color.panel.opacity(0.92)))
+                    .overlay(Circle().stroke(Color.line).allowsHitTesting(false))
+                playButton(width: 56, height: 56)
+                    .overlay(Capsule().stroke(Color.back, lineWidth: 2).allowsHitTesting(false))
+            }
+            .shadow(color: .black.opacity(0.5), radius: 6, y: 2)
+            .padding(.trailing, 12).padding(.bottom, piano.height + 10)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+        }
+    }
+
+    private func fold(_ label: String, _ symbol: String, _ on: Bool, height: CGFloat) -> some View {
+        Button {
+            withAnimation(.easeInOut(duration: StageView.foldSeconds)) { model.folded = on }
+        } label: {
+            Image(systemName: symbol).font(.system(size: 15, weight: .semibold))
+                .foregroundColor(on ? .faint : .text)
+                .frame(width: 44, height: height)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .hoverEffect()
+        .accessibilityLabel(label)
+        .accessibilityIdentifier("fold")
+    }
+
+    private func playButton(width: CGFloat, height: CGFloat) -> some View {
+        Button { model.togglePlay() } label: {
+            Image(systemName: p.playing ? "pause.fill" : "play.fill")
+                .font(.system(size: 20))
+                .foregroundColor(.back)
+                .frame(width: width, height: height)
+                .background(Capsule().fill(Color.accent))
+                .frame(minHeight: 48)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(p.playing ? tr("Pause", "暂停") : tr("Play", "播放"))
+        .accessibilityIdentifier("play")
     }
 
     private func top(roomy: Bool, tight: Bool) -> some View {
@@ -32,7 +101,7 @@ struct PlayView: View {
             }
             .buttonStyle(.plain).fixedSize()
             .accessibilityIdentifier("measure")
-            .popover(isPresented: $showJump) { Jump(model: model, measure: Double(p.measure)) }
+            .popover(isPresented: $showJump) { Jump(model: model, measure: Double(p.measure), short: height == .compact) }
             if roomy { Text("♩=\(p.bpm)").monospacedDigit().foregroundColor(.faint).fixedSize() }
             Spacer(minLength: 0)
             hand(tr("Left", "左手"), .leftHand, muted: p.muteLeft, icon: !tight) { model.toggleMute(left: true) }
@@ -67,17 +136,7 @@ struct PlayView: View {
                     IconButton(symbol: "backward.end.fill", label: tr("Back to start", "回到开头")) { model.toStart() }
                 }
                 IconButton(symbol: "chevron.left.2", label: tr("Previous measure", "上一小节")) { model.step(-1) }
-                Button { model.togglePlay() } label: {
-                    Image(systemName: p.playing ? "pause.fill" : "play.fill")
-                        .font(.system(size: 20))
-                        .foregroundColor(.back)
-                        .frame(width: 56, height: 40)
-                        .background(Capsule().fill(Color.accent))
-                        .frame(minHeight: 48)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(p.playing ? tr("Pause", "暂停") : tr("Play", "播放"))
-                .accessibilityIdentifier("play")
+                playButton(width: 56, height: 40)
                 IconButton(symbol: "chevron.right.2", label: tr("Next measure", "下一小节")) { model.step(1) }
             }
             if !tight { speed }
@@ -100,7 +159,7 @@ struct PlayView: View {
                         }
                         .padding(24).frame(minWidth: 300)
                         .foregroundColor(.text)
-                        .smallSheet()
+                        .smallSheet(short: height == .compact)
                     }
             }
         }
@@ -143,9 +202,34 @@ struct PlayView: View {
 }
 
 extension View {
-    /// In narrow windows a popover becomes a sheet; keep it low.
-    @ViewBuilder func smallSheet() -> some View {
-        if #available(iOS 16, *) { presentationDetents([.height(300)]) } else { self }
+    /// For the content of a popover. `short` is a phone on its side.
+    func smallSheet(short: Bool) -> some View { modifier(SmallSheet(short: short)) }
+}
+
+/// In narrow windows a popover becomes a sheet, which is kept low. On a phone on its side that
+/// sheet would fill the screen with nothing outside to tap, so there it stays a popover.
+private struct SmallSheet: ViewModifier {
+    var short: Bool
+    @Environment(\.dismiss) private var dismiss
+
+    func body(content: Content) -> some View {
+        if #available(iOS 16.4, *) {
+            content.presentationDetents([.height(300)]).presentationCompactAdaptation(short ? .popover : .sheet)
+        } else if short {
+            // Older systems always fill the screen
+            VStack(spacing: 0) {
+                HStack {
+                    Spacer()
+                    Button(tr("Done", "完成")) { dismiss() }.font(.body.weight(.semibold)).frame(minHeight: 44)
+                }
+                .padding(.horizontal, 24)
+                content.frame(maxHeight: .infinity)
+            }
+        } else if #available(iOS 16, *) {
+            content.presentationDetents([.height(300)])
+        } else {
+            content
+        }
     }
 }
 
@@ -153,6 +237,7 @@ extension View {
 private struct Jump: View {
     @ObservedObject var model: AppModel
     @State var measure: Double
+    var short: Bool
 
     var body: some View {
         VStack(spacing: 14) {
@@ -172,7 +257,7 @@ private struct Jump: View {
         }
         .padding(24).frame(minWidth: 320)
         .foregroundColor(.text)
-        .smallSheet()
+        .smallSheet(short: short)
         .onChange(of: measure) { model.jump(toMeasure: Int($0)) }
     }
 }

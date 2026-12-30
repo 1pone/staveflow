@@ -34,6 +34,7 @@ So far the app has been tested in the iOS 17.5 simulator only, not on a real iPa
 | Practise one hand | Tap *Left* or *Right* to mute that hand and play it yourself |
 | Loop a passage | Tap the loop button at the start, again at the end, and a third time to clear it |
 | Reset the speed | Tap the percentage |
+| Make more room for the staff | Tap the arrow next to the time to hide the controls. A play button stays over the waterfall, with an arrow to bring them back |
 
 The piano keys can be played at any time. Notes you play are shown in green.
 
@@ -61,7 +62,7 @@ ios/build.sh        # also needs Xcode, xcodegen and dpkg-deb
 
 This puts the three files above in `ios/build`, and the simulator app in `ios/build/products/Release-iphonesimulator/Staveflow.app` (`xcrun simctl install booted <path>`).
 
-`ios/build.sh test <simulator id>` runs the Swift tests; `cargo test` in `ios/core` tests the C interface.
+`ios/build.sh test <simulator id>` runs the Swift tests, on an iPad: some look for buttons that phones keep under "More"; `cargo test` in `ios/core` tests the C interface.
 
 ## How it works
 
@@ -77,4 +78,4 @@ Parsing, engraving, sequencing and synthesis are the Rust code in `../src`. Swif
 | `App/Storage.swift` | Finds the data folder |
 | `App/Views` | SwiftUI controls |
 
-Start the app with `-perf` to log the frame rate and the time per frame; `-open <n> -seek <seconds> -play`, `-free` and `-lang en|zh` go straight to a screen (see `LaunchOptions` in `App/App.swift`).
+Start the app with `-perf` to log the frame rate and the time per frame; `-open <n> -seek <seconds> -play`, `-free`, `-folded yes|no` and `-lang en|zh` go straight to a screen (see `LaunchOptions` in `App/App.swift`).
