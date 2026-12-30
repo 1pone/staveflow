@@ -161,7 +161,7 @@ void main() {
   if (info.y != 0u) c = mix(c, background.rgb, 0.3);
   if (hand == 1 ? mute.y : mute.x) c = mix(c, background.rgb, 0.6);
   else if (lo <= 0.0) c = mix(c, vec3(1), 0.35);
-  rounded(r, 0.25 * k, vec4(c, 1));
+  rounded(r, 0.25 * (r.z - r.x), vec4(c, 1));
   if (r.w <= r.y || hi < 0.0) gl_Position = vec4(0, 0, 0, -1); // already past: nothing
 }`
 

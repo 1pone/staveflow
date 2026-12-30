@@ -216,7 +216,7 @@ vertex BoxOut block_vertex(uint v [[vertex_id]], uint i [[instance_id]],
     if (b.black) c = mix(c, u.background.rgb, 0.3);
     if (u.mute[b.left]) c = mix(c, u.background.rgb, 0.6);
     else if (lo <= 0) c = mix(c, float3(1), 0.35);
-    BoxOut o = box(v, r, 0.25 * k, float4(c, 1), u.viewport);
+    BoxOut o = box(v, r, 0.25 * (r.z - r.x), float4(c, 1), u.viewport);
     if (r.w <= r.y || hi < 0) o.position = float4(0, 0, 0, -1); // already past: nothing
     return o;
 }

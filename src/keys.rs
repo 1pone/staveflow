@@ -305,7 +305,7 @@ impl Fall {
             let bh = (full.max(0.5 * k).min(room.max(full)) - gap).max(1.0);
             let (x, bw) = (b.x as f32 * k + gap * 0.5, b.w as f32 * k - gap);
             let (top, bottom) = ((y1 - bh).max(-k), y1.min(h + k));
-            if let Some(p) = rounded(x, top, bw, bottom - top, 0.25 * k) {
+            if let Some(p) = rounded(x, top, bw, bottom - top, 0.25 * bw) {
                 pm.fill_path(&p, &set(b.c, 255, true), FillRule::Winding, id, None);
             }
         }
