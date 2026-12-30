@@ -72,6 +72,7 @@ final class FlowTests: XCTestCase {
     func testFoldingTheControls() throws {
         app.launch() // rotating first makes XCTest lose the launch arguments
         XCUIDevice.shared.orientation = .landscapeLeft
+        sleep(1) // the rotation
         app.buttons["piece-4"].tap()
         XCTAssertTrue(app.buttons["Hide controls"].waitForExistence(timeout: 5))
         let progress = app.otherElements["progress"], stage = app.otherElements["stage"]
