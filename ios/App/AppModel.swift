@@ -11,6 +11,20 @@ struct Piece: Identifiable, Equatable {
     var seconds: Double
 }
 
+struct Sound: Identifiable, Equatable {
+    var id: Int
+    var name: String
+    var about: String
+    /// Where its file is or will be; nil for the built-in one.
+    var path: String?
+    /// Where to download it.
+    var url: URL?
+    var bytes: Int64
+    /// The file is on this device.
+    var ready: Bool
+    var current: Bool
+}
+
 /// What the controls show while a score plays; only published when something changes.
 struct PlayInfo: Equatable {
     var title = ""
@@ -49,6 +63,13 @@ final class AppModel: ObservableObject {
     @Published private(set) var toast: (text: String, bad: Bool)?
     @Published private(set) var chinese = false
     @Published var confirmDelete: Piece?
+    @Published private(set) var sounds: [Sound] = []
+    /// A sound on its way: downloaded so far (0...1), or nil while the engine reads it. The id
+    /// is -1 for a file being imported.
+    struct SoundJob: Equatable { var id: Int, done: Double? }
+    @Published private(set) var soundJob: SoundJob?
+    /// The sheet to choose a sound is open.
+    @Published var choosingSound = false
     /// A computer keyboard is attached: its keys are printed on the piano.
     @Published var hasKeyboard = false
     /// The controls under a score are folded away, which leaves more room for the staff.
@@ -67,6 +88,7 @@ final class AppModel: ObservableObject {
     private let audio: AudioOutput
     private let midi: MIDIInput
     private var toastTimer: Timer?
+    private var download: SoundDownload?
     private var resumeLater = false
     private var typing: [Int: UInt8] = [:]
     private var shownPos = -1.0
@@ -88,6 +110,8 @@ final class AppModel: ObservableObject {
         if let s = sf_library_broken(app) {
             say(tr("Could not read: ", "以下乐谱读取失败：") + Self.take(s), bad: true)
         }
+        listSounds()
+        if let s = sf_sound_problem(app) { say(Self.take(s), bad: true) }
         audio.onInterrupt = { [weak self] mayResume in
             guard let self else { return }
             resumeLater = mayResume && play.playing
@@ -153,6 +177,10 @@ final class AppModel: ObservableObject {
     /// Returns the index in the library, or nil after telling the user what went wrong.
     @discardableResult
     func importFile(_ url: URL) -> Int? {
+        if ["sf2", "sf3"].contains(url.pathExtension.lowercased()) {
+            importSound(url)
+            return nil
+        }
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         // The file may still be in iCloud: the coordinator fetches it first
@@ -197,9 +225,115 @@ final class AppModel: ObservableObject {
     func toggleLanguage() {
         let ok = Lang.set(!Lang.zh, home: home)
         chinese = Lang.zh
+        listSounds()
         if ok { say(tr("Language: English", "界面语言：中文")) } else {
             say(tr("Could not save the language setting", "语言设置保存失败"), bad: true)
         }
+    }
+
+    // MARK: Piano sound
+
+    private func listSounds() {
+        sounds = (0..<sf_sound_count(app)).compactMap { i in
+            var s = SFSound()
+            guard sf_sound_item(app, i, &s) else { return nil }
+            return Sound(id: i, name: String(cString: s.name), about: String(cString: s.about),
+                         path: s.path.map { String(cString: $0) }, url: s.url.flatMap { URL(string: String(cString: $0)) },
+                         bytes: Int64(s.bytes), ready: s.ready, current: s.current)
+        }
+    }
+
+    /// Downloads the sound if necessary, changes to it and plays a few notes.
+    func use(_ s: Sound) {
+        guard soundJob == nil else { return }
+        if s.ready { return load(s.path, id: s.id) { s.id } }
+        guard let url = s.url else { return }
+        let d = SoundDownload(url)
+        d.onProgress = { [weak self] n in
+            // Whole percents are enough
+            let done = min((Double(n) / Double(s.bytes) * 100).rounded(.down) / 100, 1)
+            if self?.soundJob?.done != done { self?.soundJob?.done = done }
+        }
+        d.onDone = { [weak self] r in
+            guard let self else { return }
+            download = nil
+            soundJob = nil
+            switch r {
+            case .success(let file):
+                var error: UnsafeMutablePointer<CChar>?
+                let ok = sf_sound_install(app, s.id, file.path, &error)
+                listSounds()
+                if ok { use(sounds[s.id]) } else { say(tr("Download failed: ", "下载失败：") + Self.take(error), bad: true) }
+            case .failure(URLError.cancelled): say(tr("Download stopped", "已停止下载"))
+            case .failure(let e): say(tr("Download failed: ", "下载失败：") + e.localizedDescription, bad: true)
+            }
+        }
+        download = d
+        soundJob = SoundJob(id: s.id, done: 0)
+        d.start()
+    }
+
+    func stopDownload() { download?.stop() }
+
+    /// The file is copied only after the engine could read it.
+    func importSound(_ url: URL) {
+        guard soundJob == nil else { return }
+        let scoped = url.startAccessingSecurityScopedResource()
+        load(url.path, id: -1) { [app] in
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            var error: UnsafeMutablePointer<CChar>?
+            let i = sf_sound_import(app, url.path, &error)
+            guard i >= 0 else { throw EngineError(message: Self.take(error)) }
+            return Int(i)
+        } failed: {
+            if scoped { url.stopAccessingSecurityScopedResource() }
+        }
+    }
+
+    /// Reads a soundfont in the background, then changes to it. `place` tells its index.
+    private func load(_ path: String?, id: Int, place: @escaping () throws -> Int, failed: @escaping () -> Void = {}) {
+        soundJob = SoundJob(id: id, done: nil)
+        DispatchQueue.global(qos: .userInitiated).async {
+            var error: UnsafeMutablePointer<CChar>?, voice: OpaquePointer?
+            if let path {
+                // The file may still be in iCloud: the coordinator fetches it first
+                var problem: NSError?
+                NSFileCoordinator().coordinate(readingItemAt: URL(fileURLWithPath: path), options: .withoutChanges,
+                                               error: &problem) {
+                    voice = sf_voice_load($0.path, UInt32(AudioOutput.sampleRate), &error)
+                }
+            } else {
+                voice = sf_voice_load(nil, UInt32(AudioOutput.sampleRate), &error)
+            }
+            let why = voice == nil ? Self.take(error) : ""
+            DispatchQueue.main.async { [self] in
+                soundJob = nil
+                defer { listSounds() }
+                guard let voice else {
+                    failed()
+                    return say(tr("Cannot use this sound: ", "这套音色用不了：") + why, bad: true)
+                }
+                do {
+                    let i = try place()
+                    var error: UnsafeMutablePointer<CChar>?
+                    guard sf_sound_use(app, i, voice, &error) else { throw EngineError(message: Self.take(error)) }
+                    listSounds()
+                    say(tr("Sound: ", "音色：") + sounds[i].name)
+                } catch {
+                    say(tr("Cannot use this sound: ", "这套音色用不了：") + ((error as? EngineError)?.message ?? ""), bad: true)
+                }
+            }
+        }
+    }
+
+    func delete(_ s: Sound) {
+        guard soundJob == nil else { return }
+        var error: UnsafeMutablePointer<CChar>?
+        let ok = sf_sound_remove(app, s.id, &error)
+        listSounds()
+        guard ok else { return say(tr("Could not delete: ", "删除失败：") + Self.take(error), bad: true) }
+        if s.current { use(sounds[0]) }
+        say(tr("Sound deleted", "已删除音色"))
     }
 
     // MARK: Screens
@@ -323,7 +457,7 @@ final class AppModel: ObservableObject {
     /// The same keys as in the terminal version. `code` identifies the physical key. Returns
     /// false for keys that mean nothing here.
     func keyDown(_ k: Key, code: Int) -> Bool {
-        guard confirmDelete == nil else { return false }
+        guard confirmDelete == nil, !choosingSound else { return false }
         switch screen {
         case .library: return libraryKey(k)
         case .play: return playKey(k)
@@ -358,6 +492,7 @@ final class AppModel: ObservableObject {
         case .char("f"): openFree()
         case .char("i"): pickFiles()
         case .char("d"), .backspace: askDelete(pieces[selected])
+        case .char("s"): choosingSound = true
         case .char("l"): toggleLanguage()
         default: return false
         }

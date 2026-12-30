@@ -3,7 +3,7 @@
 //! 每帧发完都问一次光标位置，等到答复就说明终端处理到了那里。除了真实画面，还发同样大小、
 //! 终端会直接丢弃的数据：它只经过传输，两者之差就是终端解码图片的时间。
 
-use crate::{app::App, audio, gfx, lang::tr, library::Library, midi_in, t};
+use crate::{app::App, audio, gfx, lang::tr, library::Library, midi_in, sounds::Sounds, t};
 use anyhow::{Result, bail};
 use crossterm::{
     cursor,
@@ -141,7 +141,14 @@ fn measure(images: bool, au: audio::Audio) -> Result<Vec<String>> {
     let lib = Library::open(Some("/nonexistent".into()))?;
     let buf = Buf::default();
     let mut b = Bench {
-        app: App::new(lib, au, rx, gfx::Mode::Text, true),
+        app: App::new(
+            lib,
+            Sounds::open("/nonexistent".as_ref()),
+            au,
+            rx,
+            gfx::Mode::Text,
+            true,
+        ),
         term: Terminal::with_options(
             CrosstermBackend::new(buf.clone()),
             ratatui::TerminalOptions {
@@ -206,7 +213,7 @@ pub fn run(images: Option<bool>) -> Result<()> {
         "{}",
         tr("Measuring, about 15 seconds...", "正在测量，约 15 秒……")
     );
-    let au = audio::Audio::start(&audio::load_soundfont(None)?)?;
+    let au = audio::Audio::start(audio::builtin)?;
     terminal::enable_raw_mode()?;
     let images = images.unwrap_or_else(|| gfx::detect() == gfx::Mode::Kitty);
     let r = execute!(io::stdout(), EnterAlternateScreen)

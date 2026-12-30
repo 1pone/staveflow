@@ -13,7 +13,7 @@ use crossterm::{
 };
 use ratatui::{Terminal, backend::CrosstermBackend};
 use staveflow::lang::{self, tr};
-use staveflow::{app::App, audio, gfx, jbroot, library, midi_in, t};
+use staveflow::{app::App, audio, gfx, jbroot, library, midi_in, sounds, t};
 use std::io::{self, IsTerminal, Write};
 use std::time::{Duration, Instant};
 
@@ -24,17 +24,17 @@ Usage:
   staveflow                    open the library
   staveflow <file>             play a score without adding it to the library
   staveflow free               go straight to free play
-  staveflow import <file>...   import files into the library
+  staveflow import <file>...   import scores or .sf2 sounds
   staveflow list               list the library
   staveflow bench              find out what limits the frame rate in this terminal
 
 Options:
   --graphics auto|image|text   how to draw the score (default: auto-detect)
-  --soundfont <file.sf2>       use another soundfont
+  --soundfont <file.sf2>       use another soundfont for this run (press s in the library to switch and remember)
   --lang en|zh                 interface language for this run (press l in the library to switch and remember)
   -h, --help / -V, --version
 
-Formats: .mid .midi .musicxml .xml .mxl
+Formats: .mid .midi .musicxml .xml .mxl; sounds: .sf2
 ";
 
 const HELP_ZH: &str = "\
@@ -44,17 +44,17 @@ Staveflow — 终端里的钢琴谱：滚动五线谱 + 瀑布图 + 琴键
   staveflow                    打开曲库
   staveflow <文件>             直接演奏一个乐谱（不存入曲库）
   staveflow free               直接进入自由演奏
-  staveflow import <文件>...   导入到曲库
+  staveflow import <文件>...   导入乐谱或 .sf2 音色
   staveflow list               列出曲库
   staveflow bench              检查当前终端里帧率卡在哪
 
 选项：
   --graphics auto|image|text   谱面显示方式，默认自动检测
-  --soundfont <文件.sf2>       换用其他音色库
+  --soundfont <文件.sf2>       本次使用其他音色库（曲库里按 s 切换并记住）
   --lang en|zh                 本次使用的界面语言（曲库里按 l 切换并记住）
   -h, --help / -V, --version
 
-支持格式：.mid .midi .musicxml .xml .mxl
+支持格式：.mid .midi .musicxml .xml .mxl；音色：.sf2
 ";
 
 fn main() -> Result<()> {
@@ -130,7 +130,29 @@ fn main() -> Result<()> {
             }
             let mut failed = 0;
             for f in &rest[1..] {
-                match lib.import(&jbroot::real(f.into())) {
+                let path = jbroot::real(f.into());
+                if sounds::is_soundfont(&path) {
+                    let r = audio::load_voice(&path, 44100)
+                        .and_then(|_| sounds::Sounds::open(&library::home()?).import(&path));
+                    match r {
+                        Ok(_) => println!(
+                            "{}",
+                            t!(
+                                "Imported the sound {f}; press s in the library to choose it",
+                                "已导入音色 {f}，在曲库里按 s 选用"
+                            )
+                        ),
+                        Err(e) => {
+                            failed += 1;
+                            eprintln!(
+                                "{}",
+                                t!("Could not import {f}: {e:#}", "导入失败 {f}：{e:#}")
+                            );
+                        }
+                    }
+                    continue;
+                }
+                match lib.import(&path) {
                     Ok((i, new)) => {
                         let title = &lib.items[i].title;
                         println!(
@@ -176,8 +198,16 @@ fn main() -> Result<()> {
         ));
     }
 
-    let sf = audio::load_soundfont(sf2.map(|p| jbroot::real(p.into())).as_deref())?;
-    let audio = audio::Audio::start(&sf)?;
+    let mut sounds = sounds::Sounds::open(&library::home()?);
+    let (other_sound, mut problem) = (sf2.is_some(), None);
+    let audio = audio::Audio::start(|sr| match sf2 {
+        Some(p) => audio::load_voice(&jbroot::real(p.into()), sr),
+        None => {
+            let (voice, why) = sounds.start(sr)?;
+            problem = why;
+            Ok(voice)
+        }
+    })?;
     let midi = midi_in::spawn(audio.tx.clone());
 
     let hook = std::panic::take_hook();
@@ -186,7 +216,21 @@ fn main() -> Result<()> {
         hook(p);
     }));
     terminal::enable_raw_mode()?;
-    let r = run(lib, audio, midi, &graphics, free, direct);
+    let r = run(&graphics, |mode, releases| {
+        let mut app = App::new(lib, sounds, audio, midi, mode, releases);
+        if other_sound {
+            app.using_other_sound();
+        }
+        if let Some(p) = problem {
+            app.say(p, true);
+        }
+        if free {
+            app.open_free();
+        } else if let Some(s) = direct {
+            app.open_score(s);
+        }
+        app
+    });
     restore();
     r
 }
@@ -205,14 +249,7 @@ fn restore() {
     let _ = terminal::disable_raw_mode();
 }
 
-fn run(
-    lib: library::Library,
-    audio: audio::Audio,
-    midi: std::sync::mpsc::Receiver<midi_in::MidiMsg>,
-    graphics: &str,
-    free: bool,
-    direct: Option<staveflow::score::Score>,
-) -> Result<()> {
+fn run(graphics: &str, start: impl FnOnce(gfx::Mode, bool) -> App) -> Result<()> {
     let mode = match graphics {
         "text" => gfx::Mode::Text,
         "image" => gfx::Mode::Kitty,
@@ -239,12 +276,7 @@ fn run(
         1 << 16,
         io::stdout(),
     )))?;
-    let mut app = App::new(lib, audio, midi, mode, releases);
-    if free {
-        app.open_free();
-    } else if let Some(s) = direct {
-        app.open_score(s);
-    }
+    let mut app = start(mode, releases);
     let mut pacer = gfx::Pacer::default();
     while !app.quit {
         let t = Instant::now();

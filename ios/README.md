@@ -1,10 +1,10 @@
-# Staveflow for iPad
+# Staveflow for iOS
 
 English | [简体中文](README.zh-CN.md)
 
-The scrolling staff, waterfall and 88-key piano of [Staveflow](../README.md) as a native, touch-first app. It needs iOS 15 or later and also runs on iPhones.
+The scrolling staff, waterfall and 88-key piano of [Staveflow](../README.md) as a native, touch-first app. It runs on iPhones and iPads with iOS 15 or later.
 
-![The Entertainer in the iPad app, with the left hand muted and a loop set](../docs/ipad.png)
+![The Entertainer in the iOS app on an iPad, with the left hand muted and a loop set](../docs/ipad.png)
 
 ## Install
 
@@ -18,11 +18,13 @@ The app is not in the App Store. Get the file for your device from [Releases](ht
 
 If you are not sure which .deb you need, run `dpkg --print-architecture`: `iphoneos-arm64` is rootless, `iphoneos-arm64e` is roothide.
 
-So far the app has been tested in the iOS 17.5 simulator only, not on a real iPad.
+So far the app has been tested in the iOS 17.5 simulator only, not on a real device.
 
 ## Use
 
 **Library.** Tap a piece to open it. *Import* takes `.mid`, `.midi`, `.musicxml`, `.xml` and `.mxl` files; you can also send a file to Staveflow from another app. *中文* / *English* switches the language.
+
+**Piano sounds.** Tap *Sound* (♪) in the library. The upright piano is built in; the Yamaha C5 (86 MB) and Steinway B (68 MB) grands are downloaded when you choose them. You can also import your own `.sf2` soundfont. The choice is remembered, and the trash button frees the space again.
 
 **Playing a score**
 
@@ -62,7 +64,7 @@ ios/build.sh        # also needs Xcode, xcodegen and dpkg-deb
 
 This puts the three files above in `ios/build`, and the simulator app in `ios/build/products/Release-iphonesimulator/Staveflow.app` (`xcrun simctl install booted <path>`).
 
-`ios/build.sh test <simulator id>` runs the Swift tests, on an iPad: some look for buttons that phones keep under "More"; `cargo test` in `ios/core` tests the C interface.
+`ios/build.sh test <simulator id>` runs the Swift tests. Use an iPad simulator, because some look for buttons that phones keep under "More"; `cargo test` in `ios/core` tests the C interface.
 
 ## How it works
 

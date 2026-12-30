@@ -47,14 +47,17 @@ fn main() -> anyhow::Result<()> {
     let (ev, end) = audio::events(&sc, &tm);
     let (tx, rx) = channel();
     let mut e = audio::Engine::new(
-        &audio::load_soundfont(None)?,
+        match std::env::var_os("SF2") {
+            Some(p) => audio::load_voice(p.as_ref(), 44100)?,
+            None => audio::builtin(44100)?,
+        },
         44100,
         rx,
         Arc::new(audio::Shared::default()),
-    )?;
+    );
     tx.send(audio::Cmd::Load(ev, end))?;
     tx.send(audio::Cmd::Play(true))?;
-    let n = (end.min(12.0) * 44100.0) as usize;
+    let n = (end.min(f64::from(size("SECS", 12))) * 44100.0) as usize;
     let mut out = vec![0f32; n * 2];
     let t = std::time::Instant::now();
     e.render(&mut out, 2);

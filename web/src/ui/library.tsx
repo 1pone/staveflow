@@ -60,7 +60,8 @@ export const Library = ({ model, width }: { model: Model; width: number }) => {
         {wide && <span className="faint">{tr(`${pieces.length} pieces`, `${pieces.length} 首`)}</span>}
         <span className="space" />
         <Action icon="piano" label={tr('Free play', '自由演奏')} text={width >= 440} onClick={() => model.openFree()} />
-        <Action icon="import" label={tr('Import', '导入乐谱')} text={wide} onClick={() => model.pickFiles()} />
+        <Action icon="note" label={tr('Sound', '音色')} text={wide} onClick={() => model.showSounds(true)} />
+        <Action icon="import" label={tr('Import', '导入')} text={wide} onClick={() => model.pickFiles()} />
         <Action icon="globe" label={tr('中文', 'English')} text={wide} onClick={() => model.toggleLanguage()} />
       </header>
       {wide && (

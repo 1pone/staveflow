@@ -2,6 +2,9 @@ import { AudioOutput, now, type Sound } from './engine/audio'
 import { Core, type FreeState, type Item, type PlayState } from './engine/core'
 import { setLanguage, startLanguage, tr } from './lang'
 import { MidiInput, type MidiState } from './midi'
+import {
+  chosenSound, deleteSound, downloadSound, listSounds, readSound, rememberSound, storeSound, type Sound as PianoSound,
+} from './sounds'
 import { deleteScore, loadScores, saveScore } from './storage'
 
 /** What the controls show while a score plays; only replaced when something changes. */
@@ -44,6 +47,14 @@ export interface State {
   chinese: boolean
   /** The piece about to be deleted, waiting for an answer. */
   confirmDelete: number | null
+  sounds: PianoSound[]
+  /** File name, empty for the built-in one. */
+  soundInUse: string
+  /** A sound on its way: downloaded so far (0...1), or null while the engine reads it. */
+  soundJob: { file: string; done: number | null } | null
+  /** The window to choose a sound is open. */
+  choosingSound: boolean
+  confirmDeleteSound: string | null
 }
 
 export type Key =
@@ -71,6 +82,7 @@ export class Model {
   private midi = new MidiInput()
   private typing = new Map<string, number>()
   private toastTimer = 0
+  private download?: AbortController
   private wakeLock?: Promise<WakeLockSentinel | undefined>
 
   constructor(readonly core: Core, wasm: ArrayBuffer) {
@@ -93,6 +105,11 @@ export class Model {
       toast: null,
       chinese,
       confirmDelete: null,
+      sounds: [],
+      soundInUse: chosenSound(),
+      soundJob: null,
+      choosingSound: false,
+      confirmDeleteSound: null,
     }
     this.audio.onHeard = (host, r) => core.heard(host, r)
     this.audio.onSound = (sound) => {
@@ -118,6 +135,7 @@ export class Model {
       this.changed()
     }
     this.midi.resume()
+    this.startSound()
   }
 
   // ---- For React ----
@@ -205,6 +223,9 @@ export class Model {
   }
 
   async importFiles(files: File[]) {
+    const sounds = files.filter((f) => /\.sf[23]$/i.test(f.name))
+    if (sounds.length) await this.importSound(sounds[sounds.length - 1])
+    files = files.filter((f) => !sounds.includes(f))
     // A single file dropped on another screen starts right away, or nothing would be seen
     const away = this.state.screen !== 'library'
     for (const f of files) {
@@ -242,8 +263,136 @@ export class Model {
     const saved = setLanguage(chinese)
     this.core.setLanguage(chinese)
     this.set({ chinese })
+    this.listSounds()
     if (saved) this.say(tr('Language: English', '界面语言：中文'))
     else this.say(tr('Could not save the language setting', '语言设置保存失败'), true)
+  }
+
+  // ---- Piano sound ----
+
+  private async listSounds() {
+    this.set({ sounds: await listSounds() })
+  }
+
+  /** The sound of the last visit, or the built-in one. */
+  private async startSound() {
+    const file = this.state.soundInUse
+    if (!file) this.audio.load()
+    await this.listSounds()
+    if (!file) return
+    const s = this.state.sounds.find((x) => x.file === file)
+    try {
+      const data = s?.ready ? await readSound(file) : undefined
+      if (!data) throw new Error(tr('it is no longer stored in this browser', '浏览器里已经没有这个文件'))
+      await this.audio.use(data)
+    } catch (e) {
+      this.audio.load()
+      this.used('')
+      this.say(tr(`Using the built-in sound instead of ${s?.name ?? file}: `, `已改用内置音色，“${s?.name ?? file}”用不了：`)
+        + (e as Error).message, true)
+    }
+  }
+
+  private used(file: string) {
+    rememberSound(file)
+    this.set({ soundInUse: file })
+  }
+
+  showSounds(choosingSound: boolean) {
+    this.set({ choosingSound })
+  }
+
+  /** Downloads the sound if necessary, changes to it and plays a few notes. */
+  async useSound(file: string) {
+    const s = this.state.sounds.find((x) => x.file === file)
+    if (!s || this.state.soundJob) return
+    this.set({ soundJob: { file, done: s.ready ? null : 0 } })
+    try {
+      let data: ArrayBuffer | undefined
+      if (!s.ready) {
+        this.download = new AbortController()
+        const blob = await downloadSound(s, this.download.signal, (done) => {
+          // Whole percents are enough
+          if (Math.floor(done * 100) !== Math.floor((this.state.soundJob?.done ?? 0) * 100)) {
+            this.set({ soundJob: { file, done } })
+          }
+        })
+        this.set({ soundJob: { file, done: null } })
+        await storeSound(file, blob).catch(() => this.notStored())
+        data = await blob.arrayBuffer()
+      } else if (s.kind !== 'builtin') {
+        data = await readSound(file)
+        if (!data) throw new Error(tr('it is no longer stored in this browser', '浏览器里已经没有这个文件'))
+      }
+      if (data) await this.audio.use(data)
+      else await this.audio.load()
+      this.changedSound(file, s.name)
+    } catch (e) {
+      if ((e as Error).name === 'AbortError') this.say(tr('Download stopped', '已停止下载'))
+      else this.failedSound(e)
+    } finally {
+      this.download = undefined
+      this.set({ soundJob: null })
+      await this.listSounds()
+    }
+  }
+
+  stopDownload() {
+    this.download?.abort()
+  }
+
+  async importSound(file: File) {
+    if (this.state.soundJob) return
+    this.set({ soundJob: { file: file.name, done: null } })
+    try {
+      if (file.size > 512 << 20) throw new Error(tr('The file is larger than 512 MB', '文件超过 512MB'))
+      await this.audio.use(await file.arrayBuffer())
+      const name = await storeSound(file.name, file).catch(() => (this.notStored(), file.name))
+      this.changedSound(name, name.replace(/\.sf2$/i, ''))
+    } catch (e) {
+      this.failedSound(e)
+    } finally {
+      this.set({ soundJob: null })
+      await this.listSounds()
+    }
+  }
+
+  private changedSound(file: string, name: string) {
+    this.used(file)
+    this.core.preview()
+    this.flush()
+    this.say(tr('Sound: ', '音色：') + name)
+  }
+
+  private failedSound(e: unknown) {
+    this.say(tr('Cannot use this sound: ', '这套音色用不了：') + (e instanceof Error ? e.message : e), true)
+    // Nothing to play with yet: the first sound was interrupted by this one
+    if (this.audio.sound.state !== 'ready') this.audio.load()
+  }
+
+  private notStored() {
+    this.say(tr('This browser could not save the sound for the next visit', '浏览器没能保存这个音色，下次需要重新获取'), true)
+  }
+
+  askDeleteSound(file: string) {
+    this.set({ confirmDeleteSound: file })
+  }
+
+  async answerDeleteSound(yes: boolean) {
+    const file = this.state.confirmDeleteSound
+    this.set({ confirmDeleteSound: null })
+    if (!yes || !file) return
+    try {
+      await deleteSound(file)
+      if (file === this.state.soundInUse) {
+        this.used('')
+        this.audio.load()
+      }
+      this.say(tr('Sound deleted', '已删除音色'))
+    } catch (e) {
+      this.say(tr('Could not delete: ', '删除失败：') + (e instanceof Error ? e.message : e), true)
+    }
+    await this.listSounds()
   }
 
   // ---- Screens ----
@@ -437,6 +586,7 @@ export class Model {
       case 'f': this.openFree(); break
       case 'i': this.pickFiles(); break
       case 'd': case 'backspace': this.askDelete(i); break
+      case 's': this.showSounds(true); break
       case 'l': this.toggleLanguage(); break
       default: return false
     }

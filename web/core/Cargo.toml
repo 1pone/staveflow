@@ -14,7 +14,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 anyhow = "1.0.105"
 staveflow = { path = "../..", default-features = false }
-# 与 iPad 版共用播放状态、时钟和 C 接口
+# 与 iOS 版共用播放状态、时钟和 C 接口
 staveflow-ios = { path = "../../ios/core", default-features = false }
 
 [build-dependencies]

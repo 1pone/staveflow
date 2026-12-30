@@ -1,6 +1,6 @@
 //! 界面与交互：曲库、读谱演奏、自由演奏。
 
-use crate::audio::{self, Audio, Cmd};
+use crate::audio::{self, Audio, Cmd, Voice};
 use crate::engrave::{self, Engraving, LiveNote, MusicFont, Theme};
 use crate::gfx::{Kitty, Mode};
 use crate::keys::{self, BG, DONE, HANDS, Keyboard, LIVE};
@@ -8,7 +8,9 @@ use crate::lang::{self, tr};
 use crate::library::{self, Library};
 use crate::midi_in::MidiMsg;
 use crate::score::{Score, TimeMap};
+use crate::sounds::{self, Kind, Sounds};
 use crate::t;
+use anyhow::Result;
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::{
     Frame,
@@ -19,8 +21,10 @@ use ratatui::{
     widgets::{Block, Clear, Paragraph, Widget},
 };
 use std::collections::HashMap;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
 use std::rc::Rc;
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 use tiny_skia::Pixmap;
 
@@ -117,6 +121,35 @@ enum Screen {
 enum Modal {
     Import { text: String, hints: Vec<String> },
     Delete(usize),
+    Sounds(usize),
+    DeleteSound(usize),
+}
+
+/// 正在下载的音色，由系统自带的 curl 完成。
+struct Fetch {
+    file: String,
+    child: Child,
+    part: PathBuf,
+}
+
+impl Drop for Fetch {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// 正在另一个线程里载入的音色。
+struct Loading {
+    what: What,
+    done: Receiver<Result<Voice>>,
+}
+
+enum What {
+    /// 列表里的一套，记文件名
+    Listed(String),
+    /// 要导入的文件
+    New(PathBuf),
 }
 
 pub struct App {
@@ -140,6 +173,11 @@ pub struct App {
     kitty: [Kitty; 2],
     volume: i32,
     metro: bool,
+    sounds: Sounds,
+    /// 这次运行用的是 --soundfont 给的文件，不在列表里
+    other_sound: bool,
+    fetch: Option<Fetch>,
+    loading: Option<Loading>,
     msg: Option<(String, Instant, bool)>,
     t0: Instant,
     last: Instant,
@@ -176,6 +214,7 @@ fn mmss(s: f64) -> String {
 impl App {
     pub fn new(
         lib: Library,
+        sounds: Sounds,
         audio: Audio,
         midi: Receiver<MidiMsg>,
         mode: Mode,
@@ -224,6 +263,10 @@ impl App {
             kitty: [Kitty::new(7001), Kitty::new(7011)],
             volume: 80,
             metro: false,
+            sounds,
+            other_sound: false,
+            fetch: None,
+            loading: None,
             msg,
             t0: now,
             last: now,
@@ -237,7 +280,11 @@ impl App {
         }
     }
 
-    fn say(&mut self, s: impl Into<String>, bad: bool) {
+    pub fn using_other_sound(&mut self) {
+        self.other_sound = true;
+    }
+
+    pub fn say(&mut self, s: impl Into<String>, bad: bool) {
         self.msg = Some((s.into(), Instant::now(), bad));
     }
 
@@ -260,6 +307,8 @@ impl App {
     }
 
     pub fn open_free(&mut self) {
+        // 可能还在试听
+        self.audio.send(Cmd::Play(false));
         self.screen = Screen::Free(Free {
             base: 48,
             bpm: 90.0,
@@ -279,6 +328,10 @@ impl App {
 
     fn import(&mut self, text: &str) {
         let p = library::clean_path(text);
+        if sounds::is_soundfont(&p) {
+            self.modal = None;
+            return self.load_sound(What::New(p));
+        }
         match self.lib.import(&p) {
             Ok((i, new)) => {
                 self.sel = i;
@@ -300,6 +353,195 @@ impl App {
         }
     }
 
+    // ---------- 音色 ----------
+
+    fn use_sound(&mut self, i: usize) {
+        let s = &self.sounds.list[i];
+        if self.fetch.as_ref().is_some_and(|f| f.file == s.file) {
+            self.fetch = None;
+            self.say(tr("Download stopped", "已停止下载"), false);
+        } else if s.ready {
+            self.load_sound(What::Listed(s.file.clone()));
+        } else if self.fetch.is_some() {
+            self.say(
+                tr(
+                    "Another sound is still downloading",
+                    "另一套音色还在下载，请稍候",
+                ),
+                true,
+            );
+        } else if let Err(e) = self.fetch_sound(i) {
+            self.say(t!("Download failed: {e:#}", "下载失败：{e:#}"), true);
+        }
+    }
+
+    fn fetch_sound(&mut self, i: usize) -> Result<()> {
+        let part = self.sounds.part(i)?;
+        let s = &self.sounds.list[i];
+        // 接着上次的下载；已经下完的只差收下
+        let n = std::fs::metadata(&part).map_or(0, |m| m.len());
+        if n >= s.bytes {
+            return self.receive_sound(i, &part);
+        }
+        let child = Command::new("curl")
+            .args(["-fsSL", "-C", "-", "--connect-timeout", "20", "-o"])
+            .arg(&part)
+            .arg(self.sounds.url(i).unwrap_or_default())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| anyhow::anyhow!(t!("curl: {e}", "无法运行 curl：{e}")))?;
+        self.fetch = Some(Fetch {
+            file: s.file.clone(),
+            child,
+            part,
+        });
+        Ok(())
+    }
+
+    fn receive_sound(&mut self, i: usize, part: &std::path::Path) -> Result<()> {
+        self.sounds.install(i, part)?;
+        self.use_sound(i);
+        Ok(())
+    }
+
+    fn load_sound(&mut self, what: What) {
+        if self.loading.is_some() {
+            return;
+        }
+        let path = match &what {
+            What::Listed(f) => {
+                let Some(i) = self.sounds.list.iter().position(|s| s.file == *f) else {
+                    return;
+                };
+                self.sounds.path(i)
+            }
+            What::New(p) => Some(p.clone()),
+        };
+        let (tx, done) = channel();
+        let sr = self.audio.sr;
+        std::thread::spawn(move || {
+            let _ = tx.send(match path {
+                Some(p) => audio::load_voice(&p, sr),
+                None => audio::builtin(sr),
+            });
+        });
+        self.loading = Some(Loading { what, done });
+    }
+
+    /// 载入完成：换上、记住，在曲库里还会试听一小段。
+    fn sound_loaded(&mut self, what: What, voice: Voice) -> Result<()> {
+        let i = match what {
+            What::Listed(f) => self.sounds.list.iter().position(|s| s.file == f),
+            What::New(p) => Some(self.sounds.import(&p)?.0),
+        };
+        let Some(i) = i else { return Ok(()) };
+        self.audio.send(audio::swap(voice));
+        self.other_sound = false;
+        if matches!(self.screen, Screen::Library) {
+            if let Some(Modal::Sounds(sel)) = &mut self.modal {
+                *sel = i;
+            }
+            let (ev, end) = audio::preview();
+            self.audio.send(Cmd::Load(ev, end));
+            self.audio.send(Cmd::Speed(1.0));
+            self.audio.send(Cmd::Play(true));
+        }
+        self.sounds.choose(i)?;
+        let name = self.sounds.list[i].name();
+        self.say(t!("Sound: {name}", "音色：{name}"), false);
+        Ok(())
+    }
+
+    fn update_sounds(&mut self) {
+        if let Some(f) = &mut self.fetch
+            && let Ok(Some(status)) = f.child.try_wait()
+        {
+            let mut why = String::new();
+            if let Some(e) = &mut f.child.stderr {
+                let _ = std::io::Read::read_to_string(e, &mut why);
+            }
+            // 对方不支持续传，只能从头来
+            if status.code() == Some(33) {
+                let _ = std::fs::remove_file(&f.part);
+            }
+            let f = self.fetch.take().unwrap();
+            let i = self.sounds.list.iter().position(|s| s.file == f.file);
+            let r = match i {
+                Some(i) if status.success() => self.receive_sound(i, &f.part),
+                _ => Err(anyhow::anyhow!(why.trim().replace('\n', " "))),
+            };
+            if let Err(e) = r {
+                self.say(t!("Download failed: {e:#}", "下载失败：{e:#}"), true);
+            }
+        }
+        if let Some(l) = &self.loading
+            && let Ok(r) = l.done.try_recv()
+        {
+            let l = self.loading.take().unwrap();
+            if let Err(e) = r.and_then(|v| self.sound_loaded(l.what, v)) {
+                self.say(
+                    t!("Cannot use this sound: {e:#}", "这套音色用不了：{e:#}"),
+                    true,
+                );
+            }
+        }
+    }
+
+    /// 已下载的百分比。
+    fn fetched(&self) -> Option<(&str, u64)> {
+        let f = self.fetch.as_ref()?;
+        let s = self.sounds.list.iter().find(|s| s.file == f.file)?;
+        let n = std::fs::metadata(&f.part).map_or(0, |m| m.len());
+        Some((s.name(), n * 100 / s.bytes.max(1)))
+    }
+
+    fn sounds_key(&mut self, i: usize, k: KeyEvent) {
+        let n = self.sounds.list.len();
+        self.modal = Some(Modal::Sounds(match k.code {
+            KeyCode::Up | KeyCode::Char('k') => (i + n - 1) % n,
+            KeyCode::Down | KeyCode::Char('j') => (i + 1) % n,
+            KeyCode::Enter => {
+                self.use_sound(i);
+                i
+            }
+            KeyCode::Char('i') => {
+                self.modal = Some(Modal::Import {
+                    text: String::new(),
+                    hints: vec![],
+                });
+                return;
+            }
+            KeyCode::Char('d') | KeyCode::Delete => {
+                let s = &self.sounds.list[i];
+                if s.kind != Kind::Builtin && s.ready {
+                    self.modal = Some(Modal::DeleteSound(i));
+                    return;
+                }
+                i
+            }
+            KeyCode::Esc | KeyCode::Char('q' | 's') => {
+                self.modal = None;
+                return;
+            }
+            _ => i,
+        }));
+    }
+
+    fn delete_sound(&mut self, i: usize) {
+        let used = i == self.sounds.current && !self.other_sound;
+        match self.sounds.remove(i) {
+            Ok(()) => {
+                self.say(tr("Sound deleted", "已删除音色"), false);
+                if used {
+                    self.load_sound(What::Listed(String::new()));
+                }
+            }
+            Err(e) => self.say(t!("Could not delete: {e:#}", "删除失败：{e:#}"), true),
+        }
+    }
+
     // ---------- 输入 ----------
 
     pub fn event(&mut self, ev: Event) {
@@ -308,7 +550,9 @@ impl App {
             // 把文件拖进终端窗口就会触发粘贴
             Event::Paste(s) => match &mut self.modal {
                 Some(Modal::Import { text, .. }) => text.push_str(s.trim()),
-                None if matches!(self.screen, Screen::Library) => self.import(&s),
+                None | Some(Modal::Sounds(_)) if matches!(self.screen, Screen::Library) => {
+                    self.import(&s)
+                }
                 _ => {}
             },
             Event::Resize(..) => {
@@ -369,6 +613,17 @@ impl App {
                 KeyCode::Char(c) => text.push(c),
                 _ => {}
             },
+            Modal::Sounds(i) => {
+                let i = *i;
+                self.sounds_key(i, k);
+            }
+            Modal::DeleteSound(i) => {
+                let i = *i;
+                if k.code == KeyCode::Char('y') {
+                    self.delete_sound(i);
+                }
+                self.modal = Some(Modal::Sounds(i.min(self.sounds.list.len() - 1)));
+            }
             Modal::Delete(i) => {
                 let i = *i;
                 if k.code == KeyCode::Char('y') {
@@ -410,6 +665,7 @@ impl App {
                     );
                 }
             }
+            KeyCode::Char('s') => self.modal = Some(Modal::Sounds(self.sounds.current)),
             KeyCode::Char('l') => self.toggle_lang(),
             KeyCode::Char('q') | KeyCode::Esc => self.quit = true,
             _ => {}
@@ -653,6 +909,7 @@ impl App {
     pub fn update(&mut self) {
         let dt = self.last.elapsed().as_secs_f64();
         self.last = Instant::now();
+        self.update_sounds();
         while let Ok(m) = self.midi.try_recv() {
             match m {
                 MidiMsg::On(k, _) => self.note_on(k),
@@ -792,6 +1049,17 @@ impl App {
             ),
         ])
         .render(head, buf);
+        if let Some((name, percent)) = self.fetched() {
+            Line::styled(
+                t!(
+                    "Downloading {name} {percent}% ",
+                    "正在下载{name} {percent}% "
+                ),
+                Style::new().fg(ACCENT),
+            )
+            .right_aligned()
+            .render(head, buf);
+        }
         let rows = body.height.saturating_sub(2) as usize;
         let top = self
             .sel
@@ -874,6 +1142,7 @@ impl App {
                 ("f", tr("Free play", "自由演奏")),
                 ("i", tr("Import", "导入乐谱")),
                 ("d", tr("Delete", "删除")),
+                ("s", tr("Sound", "音色")),
                 ("l", tr("中文", "English")),
                 ("q", tr("Quit", "退出")),
             ],
@@ -918,8 +1187,8 @@ impl App {
                 }
                 let mut l = vec![
                     Line::raw(tr(
-                        "Type a path, or drag a file here:",
-                        "输入路径，或把文件拖进来：",
+                        "Type the path of a score or an .sf2 sound, or drag a file here:",
+                        "输入乐谱或 .sf2 音色的路径，或把文件拖进来：",
                     )),
                     Line::raw(""),
                     Line::styled(format!("{shown}█"), Style::new().fg(Color::White)),
@@ -930,12 +1199,12 @@ impl App {
                 l.push(Line::raw(""));
                 l.push(Line::styled(
                     tr(
-                        "Tab complete · Enter import · Esc cancel   .mid .musicxml .xml .mxl",
-                        "Tab 补全 · Enter 导入 · Esc 取消   支持 .mid .musicxml .xml .mxl",
+                        "Tab complete · Enter import · Esc cancel   .mid .musicxml .xml .mxl .sf2",
+                        "Tab 补全 · Enter 导入 · Esc 取消   支持 .mid .musicxml .xml .mxl .sf2",
                     ),
                     Style::new().fg(DIM),
                 ));
-                boxed(buf, tr("Import score", "导入乐谱"), l);
+                boxed(buf, tr("Import", "导入"), l);
             }
             Some(Modal::Delete(i)) => {
                 let l = vec![
@@ -944,6 +1213,85 @@ impl App {
                         "从曲库删除《{}》？原始文件不受影响。",
                         self.lib.items[*i].title
                     )),
+                    Line::raw(""),
+                    Line::styled(
+                        tr("y delete · any other key cancels", "y 删除 · 其他键取消"),
+                        Style::new().fg(DIM),
+                    ),
+                ];
+                boxed(buf, tr("Delete", "删除"), l);
+            }
+            Some(Modal::Sounds(sel)) => {
+                let rows = (body.height as usize).saturating_sub(7).max(1);
+                let top = (sel + 1).saturating_sub(rows);
+                let mut l = vec![];
+                for (i, s) in self.sounds.list.iter().enumerate().skip(top).take(rows) {
+                    let used = i == self.sounds.current && !self.other_sound;
+                    let state = if self.fetch.as_ref().is_some_and(|f| f.file == s.file) {
+                        t!(
+                            "downloading {}%",
+                            "正在下载 {}%",
+                            self.fetched().map_or(0, |f| f.1)
+                        )
+                    } else if matches!(&self.loading, Some(Loading { what: What::Listed(f), .. }) if *f == s.file)
+                    {
+                        tr("loading…", "正在载入…").into()
+                    } else if used {
+                        tr("in use", "正在使用").into()
+                    } else if !s.ready {
+                        t!("{} to download", "需下载 {}", sounds::megabytes(s.bytes))
+                    } else if s.kind == Kind::Builtin {
+                        String::new()
+                    } else {
+                        sounds::megabytes(s.bytes)
+                    };
+                    let st = if i == *sel {
+                        Style::new().bg(Color::Rgb(38, 52, 72)).fg(Color::White)
+                    } else {
+                        Style::new()
+                    };
+                    let name = s.name();
+                    let pad = 34usize.saturating_sub(unicode_width::UnicodeWidthStr::width(name));
+                    l.push(Line::from(vec![
+                        Span::styled(
+                            format!(
+                                " {} {name}{} ",
+                                if used { "●" } else { "○" },
+                                " ".repeat(pad)
+                            ),
+                            st,
+                        ),
+                        Span::styled(format!("  {state}"), Style::new().fg(DIM)),
+                    ]));
+                }
+                l.push(Line::raw(""));
+                l.push(Line::raw(format!(" {}", self.sounds.list[*sel].about())));
+                l.push(Line::raw(""));
+                l.push(Line::styled(
+                    tr(
+                        " Enter use/download · i import .sf2 · d delete · Esc close",
+                        " Enter 使用/下载 · i 导入 .sf2 · d 删除 · Esc 关闭",
+                    ),
+                    Style::new().fg(DIM),
+                ));
+                boxed(buf, tr("Piano sound", "钢琴音色"), l);
+            }
+            Some(Modal::DeleteSound(i)) => {
+                let s = &self.sounds.list[*i];
+                let l = vec![
+                    Line::raw(if s.kind == Kind::Download {
+                        t!(
+                            "Delete “{}” from this device? It can be downloaded again.",
+                            "从这台设备删除“{}”？以后可以重新下载。",
+                            s.name()
+                        )
+                    } else {
+                        t!(
+                            "Delete “{}”? Your original file is kept.",
+                            "删除“{}”？原始文件不受影响。",
+                            s.name()
+                        )
+                    }),
                     Line::raw(""),
                     Line::styled(
                         tr("y delete · any other key cancels", "y 删除 · 其他键取消"),

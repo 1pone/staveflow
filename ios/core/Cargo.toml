@@ -3,7 +3,7 @@ name = "staveflow-ios"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.89"
-description = "C interface to the Staveflow engine for the iPad app"
+description = "C interface to the Staveflow engine for the iOS app"
 license = "MIT"
 publish = false
 

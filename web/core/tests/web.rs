@@ -34,7 +34,7 @@ impl T {
     }
     fn font(&self) {
         let b = asset("soundfont/UprightPianoKW-small.sf2");
-        assert!(unsafe { audio_soundfont(&mut *self.s, give(&b), b.len()) });
+        assert!(unsafe { audio_soundfont(&mut *self.s, give(&b), b.len(), true) });
     }
     fn text(&self) -> String {
         unsafe {
@@ -206,7 +206,7 @@ fn every_glyph_has_an_outline() {
 #[test]
 fn broken_soundfont_is_reported() {
     let mut t = T::new();
-    assert!(!unsafe { audio_soundfont(&mut *t.s, give(b"RIFFxxxx"), 8) });
+    assert!(!unsafe { audio_soundfont(&mut *t.s, give(b"RIFFxxxx"), 8, false) });
     assert!(unsafe { audio_text_len(&*t.s) } > 10);
     // 之后换成好的仍然能用
     t.font();

@@ -30,15 +30,16 @@ export class AudioOutput {
 
   private wanted = false
   private queue: Uint8Array<ArrayBuffer>[] = []
-  private soundfont?: ArrayBuffer
+  private soundfont?: { data: ArrayBuffer; builtin: boolean }
+  /** Counts the sounds asked for: only the last one counts. */
+  private job = 0
+  private answer?: { ok: () => void; fail: (e: Error) => void }
   // Context time minus `now`: the largest seen in the current and in the previous half second.
   // currentTime moves in steps, and just after a step it is right.
   private ahead = [-Infinity, -Infinity]
   private aheadSince = 0
 
-  constructor(private wasm: ArrayBuffer) {
-    this.load()
-  }
+  constructor(private wasm: ArrayBuffer) {}
 
   get running() { return this.ctx?.state === 'running' }
 
@@ -99,11 +100,15 @@ export class AudioOutput {
       this.onHeard(m[0] - Math.max(...this.ahead), m)
     } else if (m.ready) {
       this.set({ state: 'ready' })
+      this.reply()?.ok()
     } else if (m.cost) {
       this.onCost(m.cost)
     } else {
       const why = m.refused ? new TextDecoder().decode(m.refused) : m.error!
-      this.set({ state: 'failed', why })
+      const a = this.reply()
+      // The sound used so far goes on
+      if (a) a.fail(new Error(why))
+      else this.set({ state: 'failed', why })
     }
   }
 
@@ -128,8 +133,26 @@ export class AudioOutput {
 
   // ---- The soundfont ----
 
-  /** Fetches the piano sounds; nothing else waits for them. */
+  private reply() {
+    const a = this.answer
+    this.answer = undefined
+    return a
+  }
+
+  /** Changes to another soundfont. Before the first tap this waits for the audio to start. */
+  use(data: ArrayBuffer): Promise<void> {
+    this.job++
+    return new Promise((ok, fail) => {
+      this.answer = { ok, fail }
+      this.soundfont = { data, builtin: false }
+      this.handOver()
+    })
+  }
+
+  /** Fetches the built-in piano sound; nothing else waits for it. */
   async load() {
+    const job = ++this.job
+    this.answer = undefined
     this.set({ state: 'loading', done: 0 })
     try {
       // The cache is missing on plain http and in some private windows
@@ -147,10 +170,12 @@ export class AudioOutput {
             .catch(() => {})
         }
       }
-      this.soundfont = await this.read(r)
+      const data = await this.read(r)
+      if (job !== this.job) return
+      this.soundfont = { data, builtin: true }
       this.handOver()
     } catch (e) {
-      this.set({ state: 'failed', why: e instanceof Error ? e.message : String(e) })
+      if (job === this.job) this.set({ state: 'failed', why: e instanceof Error ? e.message : String(e) })
     }
   }
 
@@ -176,7 +201,8 @@ export class AudioOutput {
   private handOver() {
     if (!this.soundfont) return
     if (this.node) {
-      this.node.port.postMessage({ soundfont: this.soundfont }, [this.soundfont])
+      const { data, builtin } = this.soundfont
+      this.node.port.postMessage({ soundfont: data, builtin, chinese: tr('', 'zh') !== '' }, [data])
       this.soundfont = undefined
     } else {
       // Loaded before the first tap: that is all the user needs to know

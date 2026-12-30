@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds .deb packages for jailbroken iPads into target/ipad.
+# Builds .deb packages for jailbroken iPhones and iPads into target/ios-deb.
 # Needs Xcode, dpkg-deb and `rustup target add aarch64-apple-ios`.
 # Usage: packaging/ios/build-deb.sh [version]
 set -euo pipefail
@@ -11,7 +11,7 @@ export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$cargo_home=/cargo --remap-
 export CFLAGS="${CFLAGS:-} -ffile-prefix-map=$cargo_home=/cargo -ffile-prefix-map=$PWD=/staveflow"
 IPHONEOS_DEPLOYMENT_TARGET=14.0 cargo build --release --locked --bin staveflow \
   --target aarch64-apple-ios --target-dir target/ios
-out=target/ipad
+out=target/ios-deb
 work=$(mktemp -d)
 trap 'rm -r "$work"' EXIT
 mkdir -p "$out"

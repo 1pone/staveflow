@@ -12,6 +12,8 @@ pub fn encode(serial: u64, cmds: impl Iterator<Item = Cmd>, out: &mut Vec<u8>) {
             v.iter().for_each(|v| out.extend(v.to_le_bytes()));
         };
         match c {
+            // 音色在 AudioWorklet 里直接换，不经过这里
+            Cmd::Voice(..) => {}
             Cmd::Load(ev, end) => {
                 op(0, &[end, ev.len() as f64]);
                 for e in &ev {

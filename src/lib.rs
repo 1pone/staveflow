@@ -14,3 +14,4 @@ pub mod lang;
 pub mod library;
 pub mod midi_in;
 pub mod score;
+pub mod sounds;

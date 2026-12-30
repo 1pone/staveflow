@@ -1,10 +1,10 @@
 #!/bin/bash
-# Builds the iPad app. Everything ends up in ios/build, which git ignores.
+# Builds the iOS app. Everything ends up in ios/build, which git ignores.
 #
 #   ios/build.sh            engine, simulator app, device app and the packages
 #   ios/build.sh core       only the engine (XCFramework) and the Xcode project
 #   ios/build.sh sim        app for the simulator
-#   ios/build.sh device     app for the iPad, unsigned
+#   ios/build.sh device     app for iPhones and iPads, unsigned
 #   ios/build.sh package    .ipa and both .deb files (after `device`)
 #   ios/build.sh test <simulator id>     Swift tests
 #

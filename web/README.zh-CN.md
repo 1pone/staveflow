@@ -2,7 +2,7 @@
 
 [English](README.md) | 简体中文
 
-在浏览器里使用 [Staveflow](../README.zh-CN.md)：滚动五线谱、瀑布图和 88 键钢琴，界面与 [iPad 版](../ios/README.zh-CN.md)一致，电脑、平板、手机都能用。不用安装，导入的乐谱只留在你的设备上。
+在浏览器里使用 [Staveflow](../README.zh-CN.md)：滚动五线谱、瀑布图和 88 键钢琴，界面与 [iOS 版](../ios/README.zh-CN.md)一致，电脑、平板、手机都能用。不用安装，导入的乐谱只留在你的设备上。
 
 **打开：<https://1pone.github.io/staveflow/>**
 
@@ -16,13 +16,15 @@
 | Safari 15.4 及以上 | 可以；只在 iOS 17.5 模拟器里测试过 | Safari 不支持 |
 | Firefox 100 及以上 | 应该可以，未测试 | 未测试 |
 
-iPad 和 iPhone 上的所有浏览器都不能连接 MIDI 键盘，需要的话请用 [iPad 版](../ios/README.zh-CN.md)。
+iPad 和 iPhone 上的所有浏览器都不能连接 MIDI 键盘，需要的话请用 [iOS 版](../ios/README.zh-CN.md)。
 
 ## 使用
 
 第一次打开要下载钢琴音色（压缩后约 7 MB），之后离线也能用。
 
-**曲库**：点一首曲子就能打开。点“导入乐谱”或把文件拖进窗口即可导入，支持 `.mid`、`.midi`、`.musicxml`、`.xml`、`.mxl`。点 *English* / *中文* 切换语言。
+**曲库**：点一首曲子就能打开。点“导入”或把文件拖进窗口即可导入，支持 `.mid`、`.midi`、`.musicxml`、`.xml`、`.mxl`。点 *English* / *中文* 切换语言。
+
+**钢琴音色**：在曲库里点“音色”（♫）。立式钢琴是自带的，雅马哈 C5（86 MB）和施坦威 B（68 MB）三角钢琴在选用时下载，也可以导入自己的 `.sf2` 音色库。音色和选择都保存在当前浏览器里。
 
 **读谱演奏**
 

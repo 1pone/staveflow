@@ -274,7 +274,7 @@ pub fn complete(s: &str) -> (String, Vec<String>) {
         clean_path(dir_txt)
     };
     let ok = |n: &str| {
-        ["mid", "midi", "xml", "musicxml", "mxl"]
+        ["mid", "midi", "xml", "musicxml", "mxl", "sf2"]
             .iter()
             .any(|e| n.to_lowercase().ends_with(&format!(".{e}")))
     };

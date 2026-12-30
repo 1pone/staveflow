@@ -10,12 +10,14 @@ const types = {
   '.png': 'image/png', '.webmanifest': 'application/manifest+json',
 }
 
-/** Resolves to the address; `close` on the result stops the server. */
-export function serve(port = 0, base = '/') {
+/** Resolves to the address; `close` on the result stops the server. `extra` adds files from
+ *  elsewhere: path on the server to path on the disk. */
+export function serve(port = 0, base = '/', extra = {}) {
   const server = createServer((req, res) => {
     const path = decodeURIComponent(new URL(req.url, 'http://x').pathname)
-    const file = join(dist, normalize(path.startsWith(base) ? path.slice(base.length) || 'index.html' : '_'))
-    if (!file.startsWith(dist) || !existsSync(file) || !statSync(file).isFile()) return res.writeHead(404).end()
+    const name = path.startsWith(base) ? path.slice(base.length) || 'index.html' : '_'
+    const file = extra[name] ?? join(dist, normalize(name))
+    if (!(extra[name] || file.startsWith(dist)) || !existsSync(file) || !statSync(file).isFile()) return res.writeHead(404).end()
     res.writeHead(200, {
       'content-type': types[extname(file)] ?? 'application/octet-stream',
       'content-length': statSync(file).size,

@@ -31,7 +31,8 @@ class Speaker extends AudioWorkletProcessor {
       this.f.audio_commands(this.self, this.give(m.commands), m.commands.length)
     } else if (m.soundfont) {
       const b = new Uint8Array(m.soundfont)
-      const ok = this.f.audio_soundfont(this.self, this.give(b), b.length)
+      this.f.sf_language_set(m.chinese)
+      const ok = this.f.audio_soundfont(this.self, this.give(b), b.length, m.builtin)
       // There is no TextDecoder in here
       const at = this.f.audio_text(this.self)
       const why = new Uint8Array(this.f.memory.buffer).slice(at, at + this.f.audio_text_len(this.self))

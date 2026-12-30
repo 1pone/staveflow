@@ -12,8 +12,8 @@ final class ModelTests: XCTestCase {
         model = try AppModel()
     }
 
-    private func eventually(_ what: String, until done: () -> Bool) {
-        let end = Date() + 3
+    private func eventually(_ what: String, within seconds: Double = 3, until done: () -> Bool) {
+        let end = Date() + seconds
         while !done(), Date() < end { RunLoop.main.run(until: Date() + 0.02) }
         XCTAssertTrue(done(), what)
     }
@@ -47,6 +47,57 @@ final class ModelTests: XCTestCase {
         try Data("not a score".utf8).write(to: url)
         XCTAssertNil(model.importFile(url))
         XCTAssertEqual(model.toast?.bad, true)
+    }
+
+    func testSoundsAreDownloadedImportedAndDeleted() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        setenv("STAVEFLOW_SOUNDS_URL", dir.absoluteString, 1)
+        defer {
+            unsetenv("STAVEFLOW_SOUNDS_URL")
+            try? FileManager.default.removeItem(at: dir)
+        }
+        model = try AppModel()
+        // Whatever an earlier run left behind
+        for s in model.sounds.reversed() where s.path != nil && s.ready {
+            model.delete(s)
+            eventually("idle") { model.soundJob == nil }
+        }
+        XCTAssertEqual(model.sounds.map(\.ready), [true, false, false])
+        let c5 = model.sounds[1]
+        let url = try XCTUnwrap(c5.url)
+
+        model.use(c5)
+        eventually("a missing file is reported") { model.soundJob == nil }
+        XCTAssertEqual(model.toast?.bad, true)
+        XCTAssertTrue(model.sounds[0].current)
+
+        // Another soundfont, padded to the size in the catalogue, stands in for the download
+        let piano = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../assets/soundfont/UprightPianoKW-small.sf2").standardizedFileURL
+        try FileManager.default.copyItem(at: piano, to: url)
+        let f = try FileHandle(forWritingTo: url)
+        try f.truncate(atOffset: UInt64(c5.bytes))
+        try f.close()
+        model.use(c5)
+        XCTAssertNotNil(model.soundJob)
+        eventually("downloaded and in use", within: 30) { model.soundJob == nil && model.sounds[1].current }
+        XCTAssertEqual(model.toast?.bad, false)
+
+        model.importFile(piano)
+        eventually("imported", within: 10) { model.sounds.count == 4 && model.sounds[3].current }
+        XCTAssertEqual(try AppModel().sounds.map(\.current), [false, false, false, true], "remembered")
+        let bad = dir.appendingPathComponent("bad.sf2")
+        try Data("RIFF".utf8).write(to: bad)
+        model.importFile(bad)
+        eventually("a broken file is refused") { model.soundJob == nil }
+        XCTAssertEqual(model.toast?.bad, true)
+        XCTAssertTrue(model.sounds[3].current)
+
+        model.delete(model.sounds[3])
+        eventually("back to the built-in sound") { model.soundJob == nil && model.sounds[0].current }
+        model.delete(model.sounds[1])
+        XCTAssertEqual(model.sounds.map(\.ready), [true, false, false])
     }
 
     func testMIDIKeyboardPlaysAndUnplugs() throws {
@@ -176,7 +227,7 @@ final class ModelTests: XCTestCase {
         XCTAssertEqual(UTType(filenameExtension: "mid"), .midi)
         let types = (Bundle.main.infoDictionary?["CFBundleDocumentTypes"] as? [[String: Any]])?
             .flatMap { $0["LSItemContentTypes"] as? [String] ?? [] } ?? []
-        for e in ["mid", "midi", "musicxml", "xml", "mxl"] {
+        for e in ["mid", "midi", "musicxml", "xml", "mxl", "sf2"] {
             XCTAssertTrue(types.contains(UTType(filenameExtension: e)?.identifier ?? "-"), e)
         }
     }

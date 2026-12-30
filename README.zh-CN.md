@@ -2,7 +2,7 @@
 
 [English](README.md) | 简体中文
 
-能在终端、iPad 和浏览器里使用的钢琴谱：上面是滚动五线谱，中间是瀑布图，下面是 88 键钢琴，边看边出声。
+能在终端、iOS 设备和浏览器里使用的钢琴谱：上面是滚动五线谱，中间是瀑布图，下面是 88 键钢琴，边看边出声。
 
 ![Staveflow 正在演奏肖邦 C 小调夜曲 Op. 48 No. 1 第 48 小节](docs/screenshot.png)
 
@@ -10,7 +10,8 @@
 
 - **读谱演奏**：内置 5 首乐曲，也可以导入 MIDI 和 MusicXML，谱面、瀑布、琴键与声音同步。
 - **自由演奏**：用 MIDI 键盘或电脑键盘弹奏，弹什么显示什么。
-- **单个程序**：音色、乐谱字体和内置乐曲都打包在内。
+- **可换音色**：自带立式钢琴，可以下载雅马哈 C5 或施坦威 B 三角钢琴，也可以导入自己的音色库。
+- **单个程序**：基本音色、乐谱字体和内置乐曲都打包在内。
 
 界面默认是英文。在曲库里按 `l` 可以切换中英文，选择会被记住；也可以用 `--lang zh` 或 `--lang en` 只指定这一次。
 
@@ -19,12 +20,12 @@
 | | 适合 | 开始使用 |
 |---|---|---|
 | **终端版** | Mac，在终端窗口里用 | [安装](#安装与运行) |
-| **iPad 版** | 已越狱或能侧载的 iPad、iPhone，支持触摸和 MIDI 键盘 | [说明](ios/README.zh-CN.md) |
+| **iOS 版** | 已越狱或能侧载的 iPhone、iPad，支持触摸和 MIDI 键盘 | [说明](ios/README.zh-CN.md) |
 | **网页版** | 有新版浏览器的电脑、平板或手机 | [打开](https://1pone.github.io/staveflow/) · [说明](web/README.zh-CN.md) |
 
 三个版本使用同一个引擎，功能也一致。本页下面介绍的是终端版。
 
-| iPad 版 | 网页版 |
+| iOS 版 | 网页版 |
 |---|---|
 | [![iPad 上的 Staveflow](docs/ipad.png)](ios/README.zh-CN.md) | [![浏览器里的 Staveflow](docs/web.png)](web/README.zh-CN.md) |
 
@@ -50,7 +51,7 @@ cargo install --git https://github.com/1pone/staveflow --locked
 staveflow                  # 打开曲库
 staveflow 曲子.mid         # 直接演奏一个文件
 staveflow free             # 直接进入自由演奏
-staveflow import *.mxl     # 导入到曲库
+staveflow import *.mxl     # 导入到曲库（也可以导入 .sf2 音色）
 ```
 
 ## 使用
@@ -85,6 +86,19 @@ staveflow import *.mxl     # 导入到曲库
 macOS 上存放在 `~/Library/Application Support/staveflow/scores/`（可用环境变量 `STAVEFLOW_HOME` 改位置）。
 
 支持 `.mid` `.midi` `.musicxml` `.xml` `.mxl`。MuseScore 等软件都能导出这些格式。
+
+### 钢琴音色
+
+在曲库里按 `s` 选择音色。切换后会试听几个音，选择会被记住。
+
+| 音色 | |
+|---|---|
+| 立式钢琴 | 自带 |
+| 雅马哈 C5 三角钢琴 | 86 MB，第一次选用时下载；中断后再选一次会接着下载 |
+| 施坦威 B 三角钢琴 | 68 MB，下载方式相同 |
+| 自己的音色 | 512 MB 以内的 `.sf2` 音色库：按 `i` 导入，或把文件拖进窗口。不支持压缩的 `.sf3` |
+
+所有音色都会调到同样的响度。下载和导入的音色存放在 `scores` 旁边的 `sounds` 文件夹里，在列表中按 `d` 可以删除。只想试用一次，可以加 `--soundfont 文件.sf2`。下载需要 `curl`，macOS 自带。
 
 ## 终端
 
@@ -125,6 +139,7 @@ echo "$TERM_PROGRAM $TERM_PROGRAM_VERSION | tmux=$TMUX | ssh=$SSH_CONNECTION"
 | `src/engrave.rs` | 五线谱排版与绘制 |
 | `src/keys.rs` | 键盘布局、瀑布、琴键 |
 | `src/audio.rs` | 合成器与音序器（在音频回调里走时钟） |
+| `src/sounds.rs` `assets/sounds.tsv` | 钢琴音色：存放，以及可下载的列表 |
 | `src/midi_in.rs` | MIDI 键盘 |
 | `src/gfx.rs` | 终端图片输出 |
 | `src/app.rs` | 界面与交互 |
@@ -135,15 +150,19 @@ cargo test --release
 cargo run --release --example snapshot -- 4 /tmp/nocturne 3 231   # 不开终端，导出谱面 PNG 和 WAV
 ```
 
-iPad 版在 [`ios/`](ios/README.zh-CN.md#构建)，网页版在 [`web/`](web/README.zh-CN.md#构建)。它们使用同一份 Rust 代码，改动 `src/` 会影响三个版本。
+iOS 版在 [`ios/`](ios/README.zh-CN.md#构建)，网页版在 [`web/`](web/README.zh-CN.md#构建)。它们使用同一份 Rust 代码，改动 `src/` 会影响三个版本。
 
 ### 发布新版本
 
-修改 `Cargo.toml` 里的 `version`，在 `ios/core` 和 `web/core` 里也运行 `cargo update -p staveflow --offline`，提交后再推送对应的标签，例如 `v0.1.1`。GitHub Actions 会在两种架构的 Mac 上跑测试、编译，然后发布。iPad 安装包需要用 `ios/build.sh` 和 `packaging/ios/build-deb.sh` 手动构建。网页版的相关改动推送到 `main` 后会自动发布。
+修改 `Cargo.toml` 里的 `version`，在 `ios/core` 和 `web/core` 里也运行 `cargo update -p staveflow --offline`，提交后再推送对应的标签，例如 `v0.1.1`。GitHub Actions 会在两种架构的 Mac 上跑测试、编译，然后发布。iOS 安装包需要用 `ios/build.sh` 和 `packaging/ios/build-deb.sh` 手动构建。网页版的相关改动推送到 `main` 后会自动发布。
+
+供下载的音色放在名为 `sounds-1` 的 Release 里，网页版的流水线会把它们复制到 `https://1pone.github.io/staveflow/sounds/`，三个版本都从那里下载。要增加音色，把文件传到这个 Release，再在 `assets/sounds.tsv` 里加一行；更新已有音色时要换文件名。两个文件都由 `tools/make-sounds.py` 从原始录音生成。设置 `STAVEFLOW_SOUNDS_URL` 可以改用别的下载地址。
 
 ## 素材来源
 
 - 音色：FreePats [Upright Piano KW](https://freepats.zenvoid.org/Piano/acoustic-grand-piano.html)，CC0。
+- 雅马哈 C5（下载）：Alexander Holm 录制的 [Salamander Grand Piano](https://freepats.zenvoid.org/Piano/acoustic-grand-piano.html)，[CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)。用 `tools/make-sounds.py` 做了修改：16 档力度取 5 档，采样缩短并加循环，各档响度对齐。
+- 施坦威 B（下载）：Versilian Studios 的 [Versilian Community Sample Library](https://github.com/sgossner/VCSL) 中的 *Grand Piano, Steinway B*，[CC0 1.0](https://github.com/sgossner/VCSL/blob/master/LICENSE)。用同一个脚本做了修改：采样缩短并加循环，去掉低频噪声，各键、各档响度对齐。
 - 乐谱字体：[Bravura](https://github.com/steinbergmedia/bravura)，SIL OFL 1.1。
 - 乐谱：《小星星》《欢乐颂》为本项目自行编写；《C 小调夜曲》Op.48 No.1 来自 [肖邦研究所初版乐谱库](https://github.com/pl-wnifc/humdrum-chopin-first-editions)
   （© The Fryderyk Chopin Institute，CC BY 4.0，由 `tools/krn2mxl.py` 转换并修正，速度数值为近似值）；《G 大调小步舞曲》和 *The Entertainer* 取自 [musetrainer/library](https://github.com/musetrainer/library)，两份文件内都标明为公版。

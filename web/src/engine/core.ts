@@ -109,6 +109,11 @@ export class Core {
 
   // ---- Library ----
 
+  /** A few notes to hear the new sound; only while the library is open. */
+  preview() {
+    this.f.web_preview(this.web)
+  }
+
   setLanguage(chinese: boolean) {
     this.f.sf_language_set(+chinese)
   }

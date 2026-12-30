@@ -1,10 +1,10 @@
-# Staveflow iPad 版
+# Staveflow iOS 版
 
 [English](README.md) | 简体中文
 
-把 [Staveflow](../README.zh-CN.md) 的滚动五线谱、瀑布图和 88 键钢琴做成了原生应用，用手指操作。需要 iOS 15 或更高版本，iPhone 也能用。
+把 [Staveflow](../README.zh-CN.md) 的滚动五线谱、瀑布图和 88 键钢琴做成了原生应用，用手指操作。iPhone 和 iPad 都能用，需要 iOS 15 或更高版本。
 
-![iPad 版正在播放 The Entertainer，左手已静音并设了循环](../docs/ipad.png)
+![iOS 版在 iPad 上播放 The Entertainer，左手已静音并设了循环](../docs/ipad.png)
 
 ## 安装
 
@@ -18,11 +18,13 @@
 
 不确定用哪个 .deb，就运行 `dpkg --print-architecture`：`iphoneos-arm64` 是无根，`iphoneos-arm64e` 是隐根。
 
-目前只在 iOS 17.5 模拟器里测试过，还没有在真 iPad 上测试。
+目前只在 iOS 17.5 模拟器里测试过，还没有在真机上测试。
 
 ## 使用
 
-**曲库**：点一首曲子就能打开。“导入乐谱”支持 `.mid`、`.midi`、`.musicxml`、`.xml`、`.mxl`，也可以从别的应用把文件发送给 Staveflow。点 *English* / *中文* 切换语言。
+**曲库**：点一首曲子就能打开。“导入”支持 `.mid`、`.midi`、`.musicxml`、`.xml`、`.mxl`，也可以从别的应用把文件发送给 Staveflow。点 *English* / *中文* 切换语言。
+
+**钢琴音色**：在曲库里点“音色”（♪）。立式钢琴是自带的，雅马哈 C5（86 MB）和施坦威 B（68 MB）三角钢琴在选用时下载，也可以导入自己的 `.sf2` 音色库。选择会被记住，点垃圾桶可以删除并腾出空间。
 
 **读谱演奏**
 

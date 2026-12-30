@@ -197,9 +197,23 @@ final class FlowTests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.buttons["自由演奏"].waitForExistence(timeout: 5))
         try shot("library-zh")
-        app.buttons["导入乐谱"].tap()
+        app.buttons["导入"].tap()
         sleep(2)
         try shot("picker")
+    }
+
+    func testSounds() throws {
+        app.launchArguments += ["-sounds"]
+        app.launch()
+        XCTAssertTrue(app.buttons["sound-1"].waitForExistence(timeout: 5))
+        sleep(1)
+        try shot("sounds")
+        app.buttons["sound-0"].tap()
+        XCTAssertTrue(app.staticTexts["Sound: Upright piano"].waitForExistence(timeout: 5))
+        app.buttons["Import an .sf2 soundfont"].tap()
+        sleep(2)
+        try shot("sounds-picker")
+        XCTAssertFalse(app.buttons["sounds-done"].isHittable, "the file picker is open")
     }
 
     func testHardwareKeyboard() throws {

@@ -2,7 +2,7 @@
 
 English | [简体中文](README.zh-CN.md)
 
-[Staveflow](../README.md) in a browser: the scrolling staff, waterfall and 88-key piano of the [iPad app](../ios/README.md), on a computer, tablet or phone. Nothing to install, and scores you import stay on your device.
+[Staveflow](../README.md) in a browser: the scrolling staff, waterfall and 88-key piano of the [iOS app](../ios/README.md), on a computer, tablet or phone. Nothing to install, and scores you import stay on your device.
 
 **Open it: <https://1pone.github.io/staveflow/>**
 
@@ -16,13 +16,15 @@ English | [简体中文](README.zh-CN.md)
 | Safari 15.4 or newer | Yes; tested only in the iOS 17.5 simulator | No, Safari does not support it |
 | Firefox 100 or newer | Should work, not tested | Not tested |
 
-No browser on an iPad or iPhone can use a MIDI keyboard; use the [iPad app](../ios/README.md) for that.
+No browser on an iPad or iPhone can use a MIDI keyboard; use the [iOS app](../ios/README.md) for that.
 
 ## Use
 
 The first visit downloads the piano sound (about 7 MB compressed). After that the app also works offline.
 
 **Library.** Click a piece to open it. Import `.mid`, `.midi`, `.musicxml`, `.xml` and `.mxl` files with *Import*, or drag them into the window. *中文* / *English* switches the language.
+
+**Piano sounds.** Click *Sound* (♫) in the library. The upright piano is part of the app; the Yamaha C5 (86 MB) and Steinway B (68 MB) grands are downloaded when you choose them, and you can import your own `.sf2` soundfont. Sounds and the choice are kept in this browser.
 
 **Playing a score**
 
@@ -82,12 +84,13 @@ Parsing, engraving, sequencing, synthesis and the playback state are the Rust co
 
 | Path | Contents |
 |---|---|
-| `core/src/lib.rs` | What the browser needs on top of the C interface of the iPad app: files from memory, flat arrays |
+| `core/src/lib.rs` | What the browser needs on top of the C interface of the iOS app: files from memory, flat arrays |
 | `core/src/packet.rs` | Commands as bytes, from the page to the audio engine |
 | `core/build.rs` | Takes the outlines of the glyphs in use from Bravura, so that the font itself is not downloaded |
 | `scripts/core.mjs` | Compiles the engine, drops what TypeScript does not call, optimises |
 | `src/engine/worklet.js` | The audio engine in its own WebAssembly instance; its callback is the clock |
 | `src/engine/audio.ts` | AudioContext, soundfont, and the relation between the audio clock and the screen |
+| `src/sounds.ts` | Piano sounds: list, download, storage |
 | `src/model.ts` | Connects engine, sound, MIDI, storage and interface; keyboard shortcuts |
 | `src/render` | WebGL 2, ported from the Metal renderer: static buffers per piece, colours chosen in the shader |
 | `src/ui` | React: buttons, lists and panels. The stage is one canvas that React only gives a place |

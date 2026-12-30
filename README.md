@@ -2,7 +2,7 @@
 
 English | [简体中文](README.zh-CN.md)
 
-A piano score player for the terminal, the iPad and the browser: a scrolling staff on top, a waterfall in the middle, and an 88-key piano below, all in sync with the sound.
+A piano score player for the terminal, iOS and the browser: a scrolling staff on top, a waterfall in the middle, and an 88-key piano below, all in sync with the sound.
 
 ![Staveflow playing measure 48 of Chopin's Nocturne in C minor, Op. 48 No. 1](docs/screenshot.png)
 
@@ -10,7 +10,8 @@ A piano score player for the terminal, the iPad and the browser: a scrolling sta
 
 - **Score playback**: 5 built-in pieces, plus your own MIDI and MusicXML files.
 - **Free play**: play on a MIDI or computer keyboard and see every note as you play it.
-- **Single binary**: the piano sound, music font and built-in pieces are all included.
+- **Choice of piano sounds**: an upright piano is included; download a Yamaha C5 or Steinway B grand, or import your own soundfont.
+- **Single binary**: a piano sound, the music font and the built-in pieces are all included.
 
 The interface is in English by default. Press `l` in the library to switch between English and Chinese; your choice is remembered. Use `--lang en` or `--lang zh` to choose for a single run.
 
@@ -19,12 +20,12 @@ The interface is in English by default. Press `l` in the library to switch betwe
 | | For | Get it |
 |---|---|---|
 | **Terminal** | Mac, in a terminal window | [Install](#install-and-run) |
-| **iPad app** | Jailbroken or sideloaded iPads and iPhones, with touch and MIDI keyboards | [Guide](ios/README.md) |
+| **iOS app** | Jailbroken or sideloaded iPhones and iPads, with touch and MIDI keyboards | [Guide](ios/README.md) |
 | **Web app** | Any computer, tablet or phone with a modern browser | [Open it](https://1pone.github.io/staveflow/) · [Guide](web/README.md) |
 
 All three use the same engine and have the same features. The rest of this page is about the terminal version.
 
-| iPad app | Web app |
+| iOS app | Web app |
 |---|---|
 | [![Staveflow on an iPad](docs/ipad.png)](ios/README.md) | [![Staveflow in a browser](docs/web.png)](web/README.md) |
 
@@ -50,7 +51,7 @@ Then:
 staveflow                  # open the library
 staveflow song.mid         # play a file directly
 staveflow free             # go straight to free play
-staveflow import *.mxl     # import files into the library
+staveflow import *.mxl     # import files into the library (also .sf2 sounds)
 ```
 
 ## Usage
@@ -85,6 +86,19 @@ You can also use the computer keyboard: the `Z`–`M` row is the lower octave an
 Press `i` and type a path, or drag a file into the window. Staveflow keeps its own copy of each imported file. On macOS these are stored in `~/Library/Application Support/staveflow/scores/`; set `STAVEFLOW_HOME` to use another location.
 
 Supported formats: `.mid`, `.midi`, `.musicxml`, `.xml` and `.mxl`. MuseScore and most other notation software can export them.
+
+### Piano sounds
+
+Press `s` in the library to choose a sound. After a change you hear a few notes, and the choice is remembered.
+
+| Sound | |
+|---|---|
+| Upright piano | Built in |
+| Yamaha C5 grand | 86 MB, downloaded when you first choose it. If the download stops, choose it again to continue. |
+| Steinway B grand | 68 MB, downloaded the same way |
+| Your own | Any `.sf2` soundfont up to 512 MB: press `i`, or drag the file into the window. Compressed `.sf3` files do not work. |
+
+All sounds are brought to the same loudness. Downloaded and imported sounds are stored in `sounds`, next to `scores`; press `d` in the list to delete one. Use `--soundfont file.sf2` to try a file for a single run. Downloading needs `curl`, which is part of macOS.
 
 ## Terminal support
 
@@ -125,6 +139,7 @@ If your terminal does support images but was not detected, run `staveflow --grap
 | `src/engrave.rs` | Staff layout and drawing |
 | `src/keys.rs` | Keyboard layout, waterfall, piano keys |
 | `src/audio.rs` | Synthesizer and sequencer (clocked by the audio callback) |
+| `src/sounds.rs` `assets/sounds.tsv` | Piano sounds: storage and the list of downloads |
 | `src/midi_in.rs` | MIDI keyboard input |
 | `src/gfx.rs` | Terminal image output |
 | `src/app.rs` | Interface and interaction |
@@ -135,15 +150,19 @@ cargo test --release
 cargo run --release --example snapshot -- 4 /tmp/nocturne 3 231   # export staff PNGs and a WAV without a terminal
 ```
 
-The iPad app is in [`ios/`](ios/README.md#build) and the web app in [`web/`](web/README.md#build). They use the same Rust code, so changes in `src/` affect all three.
+The iOS app is in [`ios/`](ios/README.md#build) and the web app in [`web/`](web/README.md#build). They use the same Rust code, so changes in `src/` affect all three.
 
 ### Releasing
 
-Update `version` in `Cargo.toml`, run `cargo update -p staveflow --offline` in `ios/core` and `web/core` as well, commit, then push a matching tag such as `v0.1.1`. GitHub Actions runs the tests on both Mac architectures, builds the Mac binaries and publishes the release. The iPad packages are built by hand with `ios/build.sh` and `packaging/ios/build-deb.sh`. The web app is published after every push to `main` that changes it.
+Update `version` in `Cargo.toml`, run `cargo update -p staveflow --offline` in `ios/core` and `web/core` as well, commit, then push a matching tag such as `v0.1.1`. GitHub Actions runs the tests on both Mac architectures, builds the Mac binaries and publishes the release. The iOS packages are built by hand with `ios/build.sh` and `packaging/ios/build-deb.sh`. The web app is published after every push to `main` that changes it.
+
+The sounds to download are files of the release `sounds-1`. The web app's workflow copies them to `https://1pone.github.io/staveflow/sounds/`, where all three versions fetch them. To add one, upload it to that release and add a line to `assets/sounds.tsv`; use a new file name for a new version. `tools/make-sounds.py` makes both files from the original recordings. Set `STAVEFLOW_SOUNDS_URL` to download from another address.
 
 ## Credits
 
 - Piano sound: FreePats [Upright Piano KW](https://freepats.zenvoid.org/Piano/acoustic-grand-piano.html), CC0.
+- Yamaha C5 (download): [Salamander Grand Piano](https://freepats.zenvoid.org/Piano/acoustic-grand-piano.html) by Alexander Holm, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). Changed with `tools/make-sounds.py`: 5 of the 16 velocity layers, shorter looped samples, layers matched in loudness.
+- Steinway B (download): *Grand Piano, Steinway B* from the [Versilian Community Sample Library](https://github.com/sgossner/VCSL) by Versilian Studios, [CC0 1.0](https://github.com/sgossner/VCSL/blob/master/LICENSE). Changed with the same script: shorter looped samples, low rumble removed, keys and layers matched in loudness.
 - Music font: [Bravura](https://github.com/steinbergmedia/bravura), SIL OFL 1.1.
 - Scores:
   - *Twinkle, Twinkle, Little Star* and *Ode to Joy* were written for this project.

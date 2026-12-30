@@ -32,6 +32,15 @@ jobs:
         working-directory: web
       - run: npm run build
         working-directory: web
+      # The sounds to download are kept in a release. All versions of the app fetch them from this
+      # site, because browsers may not read files of a release.
+      - run: |
+          gh release download sounds-1 --pattern '*.sf2' --dir web/dist/sounds
+          grep -v '^#' assets/sounds.tsv | while IFS=$'\t' read -r file bytes _; do
+            test "$(stat -c %s "web/dist/sounds/$file")" = "$bytes"
+          done
+        env:
+          GH_TOKEN: ${{ github.token }}
       - uses: actions/upload-pages-artifact@v5
         with:
           path: web/dist

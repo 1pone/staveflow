@@ -289,7 +289,7 @@ impl Rig {
         let (tx, rx) = channel();
         let sh = Arc::new(Shared::default());
         Rig(
-            Engine::new(&load_soundfont(None).unwrap(), 44100, rx, sh.clone()).unwrap(),
+            Engine::new(builtin(44100).unwrap(), 44100, rx, sh.clone()),
             tx,
             sh,
         )

@@ -10,8 +10,7 @@ pub mod packet;
 
 use anyhow::Result;
 use staveflow::{
-    audio::{Cmd, Engine, Shared, parse_soundfont},
-    lang::tr,
+    audio::{Cmd, Engine, GAIN, Shared, Voice, parse_soundfont},
     library::{Library, Store, item, load_bytes},
     t,
 };
@@ -108,6 +107,12 @@ pub extern "C" fn web_new() -> *mut Web {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn web_app(w: *mut Web) -> *mut SFApp {
     unsafe { &raw mut (*w).app }
+}
+
+/// 换了音色后试听。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn web_preview(w: &mut Web) {
+    w.app.preview();
 }
 
 /// 上一次调用留下的文字（UTF-8）：错误信息、曲目信息或文件名。
@@ -421,31 +426,38 @@ pub extern "C" fn audio_new(sample_rate: u32) -> *mut Speaker {
     }))
 }
 
-/// 音色库到了：此前收到的命令都还排着队。失败时返回 false，原因在 audio_text。
+/// 音色库到了。第一套到来之前收到的命令都还排着队；之后再来的就换上。内置的那套不用量响度。
+/// 失败时返回 false，原因在 audio_text，原来的音色照常。
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn audio_soundfont(s: &mut Speaker, data: *mut u8, len: usize) -> bool {
+pub unsafe extern "C" fn audio_soundfont(
+    s: &mut Speaker,
+    data: *mut u8,
+    len: usize,
+    builtin: bool,
+) -> bool {
     let data = unsafe { take(data, len) };
-    let mut make = || -> Result<SFRender> {
+    let make = || -> Result<Voice> {
         let font = parse_soundfont(&data)?;
-        // 先试建一次，采样率不受支持时不至于把命令通道弄丢
-        let shared = Arc::<Shared>::default();
-        Engine::new(&font, s.sr, channel().1, shared.clone())?;
-        let rx =
-            s.rx.take()
-                .ok_or_else(|| anyhow::anyhow!(tr("Already loaded", "已经载入过")))?;
-        let e = Engine::new(&font, s.sr, rx, shared.clone())?;
-        Ok(SFRender::new(e, shared, s.clock.clone(), s.sr))
+        drop(data);
+        if builtin {
+            Voice::new(&font, s.sr, GAIN)
+        } else {
+            Voice::matched(&font, s.sr)
+        }
     };
     match make() {
-        Ok(r) => {
-            s.render = Some(r);
+        Ok(v) => {
+            if let Some(rx) = s.rx.take() {
+                let shared = Arc::<Shared>::default();
+                let e = Engine::new(v, s.sr, rx, shared.clone());
+                s.render = Some(SFRender::new(e, shared, s.clock.clone(), s.sr));
+            } else {
+                let _ = s.tx.send(Cmd::Voice(Box::new(v), channel().0));
+            }
             true
         }
         Err(e) => {
-            s.text = t!(
-                "Cannot use the piano sound: {e:#}",
-                "无法使用钢琴音色：{e:#}"
-            );
+            s.text = t!("Cannot use this sound: {e:#}", "这套音色用不了：{e:#}");
             false
         }
     }

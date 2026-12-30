@@ -35,7 +35,7 @@ deb() { # name, dpkg architecture, install prefix, shell
   mkdir -p "$root/DEBIAN"
   cat > "$root/DEBIAN/control" <<C
 Package: $id
-Name: Staveflow for iPad
+Name: Staveflow for iOS
 Version: $version
 Architecture: $2
 Maintainer: 1pone

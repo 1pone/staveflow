@@ -404,3 +404,73 @@ fn bad_input_is_harmless() {
     }
     assert!(t.sound(0.1) < 0.001);
 }
+
+#[test]
+fn sounds_are_listed_changed_and_remembered() {
+    let mut t = T::new("sounds");
+    let item = |app, i| unsafe {
+        let mut s: SFSound = std::mem::zeroed();
+        assert!(sf_sound_item(app, i, &mut s));
+        s
+    };
+    let str = |p| unsafe { CStr::from_ptr(p) }.to_str().unwrap().to_string();
+    let mut err = null_mut();
+    unsafe {
+        assert_eq!(sf_sound_count(t.app), 3);
+        let (a, b) = (item(t.app, 0), item(t.app, 1));
+        assert!(a.current && a.ready && a.path.is_null() && a.url.is_null());
+        assert!(!b.current && !b.ready && b.bytes > 1 << 20);
+        assert!(str(b.url).starts_with("https://") && str(b.path).ends_with(".sf2"));
+        assert!(sf_sound_problem(t.app).is_null());
+
+        // 导入自己的音色：在别的线程载入，再换上
+        let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../assets/soundfont/UprightPianoKW-small.sf2");
+        let p = CString::new(src.to_str().unwrap()).unwrap();
+        let v = std::thread::spawn({
+            let p = p.clone();
+            move || sf_voice_load(p.as_ptr(), SR, null_mut()) as usize
+        })
+        .join()
+        .unwrap() as *mut SFVoice;
+        assert!(!v.is_null());
+        let i = sf_sound_import(t.app, p.as_ptr(), &mut err) as usize;
+        assert_eq!(i, 3);
+        assert!(sf_sound_use(t.app, i, v, &mut err));
+        assert!(item(t.app, i).current && str(item(t.app, i).name) == "UprightPianoKW-small");
+    }
+    assert!(t.sound(1.0) > 0.02, "换好后应当试听");
+    unsafe {
+        // 试听到一半打开乐曲：从头开始，且不自己播放
+        assert!(sf_open(t.app, 0));
+    }
+    t.sound(2.0);
+    assert!(t.sound(0.5) < 0.003, "试听应当停下");
+    t.close();
+    t.open();
+    unsafe {
+        assert!(item(t.app, 3).current, "记住上次选择");
+        assert!(sf_sound_remove(t.app, 3, &mut err));
+        assert!(sf_sound_count(t.app) == 3 && item(t.app, 0).current);
+        let v = sf_voice_load(null(), SR, &mut err);
+        assert!(sf_sound_use(t.app, 0, v, &mut err));
+
+        // 各种失败都有说明，不会崩溃
+        let bad = CString::new("/nonexistent/a.sf2").unwrap();
+        for f in [
+            &(|e| sf_voice_load(bad.as_ptr(), SR, e).is_null()) as &dyn Fn(_) -> bool,
+            &|e| sf_sound_import(t.app, bad.as_ptr(), e) == -1,
+            &|e| !sf_sound_install(t.app, 1, bad.as_ptr(), e),
+            &|e| !sf_sound_install(t.app, 99, bad.as_ptr(), e),
+            &|e| !sf_sound_remove(t.app, 0, e),
+            &|e| !sf_sound_use(t.app, 99, sf_voice_load(null(), SR, null_mut()), e),
+        ] {
+            err = null_mut();
+            assert!(f(&mut err) && !err.is_null());
+            sf_string_free(err);
+        }
+        assert!(!sf_sound_use(t.app, 0, null_mut(), null_mut()));
+        assert!(!sf_sound_item(t.app, 99, null_mut()) && sf_sound_count(null()) == 0);
+        sf_voice_free(null_mut());
+    }
+}

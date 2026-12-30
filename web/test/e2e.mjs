@@ -1,10 +1,20 @@
 // End-to-end test of the production build in the installed Chrome: npm run build && npm test
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, truncateSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { launch } from './browser.mjs'
 
-const scores = new URL('../../assets/scores/', import.meta.url).pathname
-const b = await launch()
+const assets = new URL('../../assets/', import.meta.url).pathname
+const scores = `${assets}scores/`
+// Stands in for the sound to download: another soundfont, padded to the size in the catalogue
+const temp = mkdtempSync(join(tmpdir(), 'staveflow-web-'))
+const piano = `${assets}soundfont/UprightPianoKW-small.sf2`
+const [soundName, soundSize] = readFileSync(`${assets}sounds.tsv`, 'utf8').split('\n')[1].split('\t')
+const sound = join(temp, soundName)
+copyFileSync(piano, sound)
+truncateSync(sound, Number(soundSize))
+const b = await launch({ extra: { [`sounds/${soundName}`]: sound } })
 const id = (n) => `[data-id="${n}"]`
 
 /** Opens the app and waits for the piano sound. */
@@ -208,6 +218,73 @@ const tests = {
     await c.close()
   },
 
+  async 'sounds are downloaded, imported, remembered and deleted'() {
+    // A service worker would fetch past the routes
+    const c = await b.browser.newContext({ locale: 'en-US', serviceWorkers: 'block' })
+    const p = await b.page({}, c)
+    await start(p)
+    const inUse = () => p.evaluate(() => window.staveflow.model.state.soundInUse)
+    const row = (file) => p.locator(id(`sound-${file}`))
+    const idle = () => p.waitForFunction(() => !window.staveflow.model.state.soundJob)
+    await p.keyboard.press('s')
+    await row(soundName).getByText('Download').waitFor()
+
+    // Nothing is fetched before it is chosen; a stopped or broken download changes nothing
+    let gate
+    await p.route('**/sounds/*.sf2', (r) => new Promise((ok) => (gate = () => ok(r.abort()))))
+    await row(soundName).click()
+    await p.getByRole('button', { name: 'Stop' }).waitFor()
+    while (!gate) await p.waitForTimeout(20)
+    await p.getByRole('button', { name: 'Stop' }).click()
+    await p.getByRole('dialog').getByText('Download stopped').waitFor()
+    gate()
+    await p.unroute('**/sounds/*.sf2')
+    await p.route('**/sounds/*.sf2', (r) => r.fulfill({ body: 'short' }))
+    await row(soundName).click()
+    await p.getByRole('dialog').getByText('the download is damaged').waitFor()
+    await p.unroute('**/sounds/*.sf2')
+    await idle()
+    assert.equal(await inUse(), '')
+
+    await row(soundName).click()
+    await row(soundName).getByText('In use').waitFor({ timeout: 60000 })
+    assert.ok(await loudness(p, 700) > 0.01, 'a few notes to hear it')
+
+    // The next visit starts with it and does not fetch it again
+    let fetched = 0
+    p.on('request', (r) => r.url().endsWith('.sf2') && fetched++)
+    await p.reload()
+    await p.waitForFunction(() => window.staveflow?.model.state.sound.state === 'ready')
+    await p.locator(id('piece-1')).click()
+    await p.locator(id('play')).click()
+    assert.ok(await loudness(p, 700) > 0.02)
+    await p.locator(id('back')).click()
+    assert.deepEqual([await inUse(), fetched], [soundName, 0])
+
+    // The user's own files
+    const pick = (name, buffer) => p.locator('input[type=file]')
+      .setInputFiles([{ name, mimeType: 'application/octet-stream', buffer }])
+    await p.getByRole('button', { name: 'Sound' }).click()
+    await pick('Mine.sf2', readFileSync(piano))
+    await row('Mine.sf2').getByText('In use').waitFor()
+    await idle()
+    await pick('Mine.sf2', readFileSync(piano))
+    await idle()
+    await pick('broken.sf2', Buffer.from('RIFFxxxx'))
+    await p.getByRole('dialog').getByText('Cannot use this sound').waitFor()
+    await idle()
+    assert.deepEqual([await inUse(), (await state(p)).sounds.length], ['Mine.sf2', 4])
+
+    await p.getByRole('button', { name: 'Delete “Mine”' }).click()
+    await p.getByRole('dialog', { name: 'Delete' }).getByRole('button', { name: 'Delete' }).click()
+    await row('builtin').getByText('In use').waitFor()
+    await p.keyboard.press('Escape')
+    await p.locator(id('piece-1')).click()
+    await p.locator(id('play')).click()
+    assert.ok(await loudness(p, 700) > 0.02)
+    await c.close()
+  },
+
   async 'free play with mouse, keyboard and fingers'() {
     const p = await b.page({ hasTouch: true, viewport: { width: 1200, height: 800 } })
     await start(p)
@@ -298,6 +375,7 @@ const tests = {
     await p.keyboard.press('Tab')
     await p.keyboard.press('Tab')
     await p.keyboard.press('Tab')
+    await p.keyboard.press('Tab')
     await p.keyboard.press('Enter') // the language button
     assert.equal((await state(p)).chinese, true)
     await p.getByRole('button', { name: '自由演奏' }).waitFor()
@@ -342,4 +420,5 @@ await Promise.all([0, 1].map(async () => {
 for (const p of b.problems) console.log(`error in the page: ${p}`)
 for (const u of b.outside) console.log(`request to another server: ${u}`)
 await b.close()
+rmSync(temp, { recursive: true })
 process.exitCode = failed || b.problems.length || b.outside.length ? 1 : 0

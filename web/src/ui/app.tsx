@@ -5,6 +5,7 @@ import type { Stage } from '../render/stage'
 import { Free } from './free'
 import { Library } from './library'
 import { Play } from './play'
+import { Sounds } from './sounds'
 
 export const App = ({ model, stage }: { model: Model; stage: Stage }) => {
   const s = useSyncExternalStore(model.subscribe, () => model.state)
@@ -37,12 +38,13 @@ export const App = ({ model, stage }: { model: Model; stage: Stage }) => {
     }
   }, [model])
 
+  const sound = s.sounds.find((x) => x.file === s.confirmDeleteSound)
   return (
     <>
       {s.screen === 'library' && <Library model={model} width={width} />}
       {s.screen === 'play' && <Play model={model} stage={stage} width={width} />}
       {s.screen === 'free' && <Free model={model} stage={stage} width={width} />}
-      <input ref={picker} type="file" multiple hidden accept=".mid,.midi,.musicxml,.xml,.mxl,audio/midi"
+      <input ref={picker} type="file" multiple hidden accept=".mid,.midi,.musicxml,.xml,.mxl,.sf2,audio/midi"
         onChange={(e) => {
           model.importFiles([...e.target.files!])
           e.target.value = ''
@@ -51,7 +53,18 @@ export const App = ({ model, stage }: { model: Model; stage: Stage }) => {
         <SoundStatus model={model} />
         <div role="status">{s.toast && <p className={`chip ${s.toast.bad ? 'bad' : 'good'}`}>{s.toast.text}</p>}</div>
       </div>
-      {s.confirmDelete !== null && <ConfirmDelete model={model} title={s.pieces[s.confirmDelete].title} />}
+      {s.choosingSound && <Sounds model={model} />}
+      {s.confirmDelete !== null && (
+        <ConfirmDelete answer={(yes) => model.answerDelete(yes)}
+          text={tr(`Remove “${s.pieces[s.confirmDelete].title}” from the library? Your original file is kept.`,
+            `从曲库删除《${s.pieces[s.confirmDelete].title}》？原始文件不受影响。`)} />
+      )}
+      {sound && (
+        <ConfirmDelete answer={(yes) => model.answerDeleteSound(yes)}
+          text={sound.kind === 'download'
+            ? tr(`Delete “${sound.name}” from this browser? It can be downloaded again.`, `从浏览器里删除“${sound.name}”？以后可以重新下载。`)
+            : tr(`Delete “${sound.name}”? Your original file is kept.`, `删除“${sound.name}”？原始文件不受影响。`)} />
+      )}
       {dropping && <div className="drop">{tr('Drop to import', '松开即可导入')}</div>}
     </>
   )
@@ -82,17 +95,16 @@ const SoundStatus = ({ model }: { model: Model }) => {
   )
 }
 
-const ConfirmDelete = ({ model, title }: { model: Model; title: string }) => {
+const ConfirmDelete = ({ text, answer }: { text: string; answer: (yes: boolean) => void }) => {
   const dialog = useRef<HTMLDialogElement>(null)
   useEffect(() => dialog.current!.showModal(), [])
   return (
-    <dialog ref={dialog} className="alert" aria-labelledby="delete-title" onCancel={() => model.answerDelete(false)}>
+    <dialog ref={dialog} className="alert" aria-labelledby="delete-title" onCancel={() => answer(false)}>
       <h2 id="delete-title">{tr('Delete', '删除')}</h2>
-      <p>{tr(`Remove “${title}” from the library? Your original file is kept.`,
-        `从曲库删除《${title}》？原始文件不受影响。`)}</p>
+      <p>{text}</p>
       <div>
-        <button autoFocus onClick={() => model.answerDelete(false)}>{tr('Cancel', '取消')}</button>
-        <button className="destructive" onClick={() => model.answerDelete(true)}>{tr('Delete', '删除')}</button>
+        <button autoFocus onClick={() => answer(false)}>{tr('Cancel', '取消')}</button>
+        <button className="destructive" onClick={() => answer(true)}>{tr('Delete', '删除')}</button>
       </div>
     </dialog>
   )

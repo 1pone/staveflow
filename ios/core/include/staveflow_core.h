@@ -4,6 +4,7 @@
 //   SFApp     main thread only.
 //   SFRender  one audio thread at a time; never waits for the other handles.
 //   SFMidi    any thread.
+//   sf_voice_load and sf_voice_free may be called on any thread.
 // The three are independent: they may be freed in any order, once nobody uses them.
 //
 // Memory
@@ -29,6 +30,7 @@ extern "C" {
 typedef struct SFApp SFApp;
 typedef struct SFRender SFRender;
 typedef struct SFMidi SFMidi;
+typedef struct SFVoice SFVoice;
 
 // ---- Geometry ----
 // Distances are in staff spaces; y = 0 is the top line of the upper staff, growing downwards.
@@ -82,7 +84,7 @@ bool sf_key_span(uint8_t midi, float *x, float *width, bool *black);
 
 // ---- App ----
 
-// `home` holds the "scores" folder and the language setting; it is created when needed.
+// `home` holds the scores, the sounds and the settings; it is created when needed.
 // On failure returns NULL and, if `error` is not NULL, sets it to a message.
 SFApp *sf_app_new(const char *home, uint32_t sample_rate, SFRender **render, SFMidi **midi,
                   char **error);
@@ -116,6 +118,42 @@ int64_t sf_library_import(SFApp *app, const char *path, bool *is_new, char **err
 bool sf_library_remove(SFApp *app, size_t index, char **error);
 // Names of the files that could not be read, or NULL.
 char *sf_library_broken(const SFApp *app);
+
+// ---- Sounds ----
+// One piano sound is built in, others are downloaded when chosen or imported by the user.
+// To change: get the file onto the device (sf_sound_install for a download), load it with
+// sf_voice_load on a background thread, then hand it over with sf_sound_use.
+
+enum { SF_SOUND_BUILTIN = 0, SF_SOUND_DOWNLOAD = 1, SF_SOUND_IMPORTED = 2 };
+
+typedef struct {
+    const char *name, *about; // all strings are valid until the next call of sf_sound_item
+    const char *path;         // NULL for the built-in sound
+    const char *url;          // NULL unless it can be downloaded
+    uint64_t bytes;
+    uint8_t kind;
+    bool ready;   // the file is on this device
+    bool current; // chosen, also for the next start
+} SFSound;
+
+size_t sf_sound_count(const SFApp *app);
+bool sf_sound_item(SFApp *app, size_t index, SFSound *out);
+// Moves a finished download to its place. A file of the wrong size is refused and deleted.
+bool sf_sound_install(SFApp *app, size_t index, const char *path, char **error);
+// Copies a soundfont of the user. Load it with sf_voice_load first to know that it works.
+// Returns the index, or -1 and a message.
+int64_t sf_sound_import(SFApp *app, const char *path, char **error);
+// If it was the current one, the built-in sound is chosen: load and use that one next.
+bool sf_sound_remove(SFApp *app, size_t index, char **error);
+// Why the sound chosen last time is not in use, once after the start, or NULL.
+char *sf_sound_problem(SFApp *app);
+
+// `path` NULL loads the built-in sound. Takes a while. On failure returns NULL and a message.
+SFVoice *sf_voice_load(const char *path, uint32_t sample_rate, char **error);
+void sf_voice_free(SFVoice *voice);
+// Changes to this sound and remembers it; in the library it also plays a few notes. Always
+// takes the voice, which must have the sample rate given to sf_app_new.
+bool sf_sound_use(SFApp *app, size_t index, SFVoice *voice, char **error);
 
 // ---- Screens ----
 

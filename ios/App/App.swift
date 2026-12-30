@@ -48,7 +48,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     func sceneWillResignActive(_ scene: UIScene) { try? Self.model.get().releaseAll() }
 }
 
-/// For screenshots and measurements: -open <n>, -free, -seek <s>, -play, -perf, -lang en|zh, -folded yes|no.
+/// For screenshots and measurements: -open <n>, -free, -seek <s>, -play, -perf, -sounds, -lang en|zh, -folded yes|no.
 enum LaunchOptions {
     static func apply(to m: AppModel) {
         let a = ProcessInfo.processInfo.arguments
@@ -56,6 +56,7 @@ enum LaunchOptions {
         if let l = value("-lang"), (l == "zh") != Lang.zh { m.toggleLanguage() }
         if let f = value("-folded") { m.folded = f == "yes" }
         if a.contains("-free") { m.openFree() }
+        if a.contains("-sounds") { m.choosingSound = true }
         guard let i = value("-open").flatMap(Int.init) else { return }
         m.open(i)
         if let s = value("-seek").flatMap(Double.init) { m.scrub(to: s) }
@@ -100,13 +101,15 @@ final class RootController: UIHostingController<RootView>, UIDocumentPickerDeleg
     // MARK: File picker
 
     private func pick() {
-        guard presentedViewController == nil else { return }
-        let names = ["mid", "midi", "musicxml", "xml", "mxl"]
+        // The sheet for the sounds may be open, but nothing on top of it
+        guard let top = model.choosingSound ? presentedViewController : self, top.presentedViewController == nil
+        else { return }
+        let names = ["mid", "midi", "musicxml", "xml", "mxl", "sf2"]
         let types = Set(names.compactMap { UTType(filenameExtension: $0) } + [.midi, .xml])
         let p = UIDocumentPickerViewController(forOpeningContentTypes: Array(types), asCopy: true)
         p.allowsMultipleSelection = true
         p.delegate = self
-        present(p, animated: true)
+        top.present(p, animated: true)
     }
 
     func documentPicker(_ c: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {

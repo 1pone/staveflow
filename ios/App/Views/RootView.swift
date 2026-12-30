@@ -42,6 +42,7 @@ struct RootView: View {
         .foregroundColor(.text)
         .tint(.accent)
         .persistentSystemOverlaysHidden()
+        .sheet(isPresented: $model.choosingSound) { SoundsView(model: model) }
         .alert(tr("Delete", "删除"), isPresented: Binding(
             get: { model.confirmDelete != nil }, set: { if !$0 { model.confirmDelete = nil } }),
             presenting: model.confirmDelete) { p in

@@ -5,20 +5,21 @@ struct LibraryView: View {
 
     var body: some View {
         GeometryReader { g in
-            let wide = g.size.width >= 700
+            let wide = g.size.width >= 700, narrow = g.size.width < 380
             VStack(spacing: 0) {
-                HStack(spacing: 12) {
-                    Text("Staveflow").font(.title2.bold()).foregroundColor(.accent).lineLimit(1).fixedSize()
+                HStack(spacing: narrow ? 4 : 12) {
+                    Text("Staveflow").font(narrow ? .title3.bold() : .title2.bold()).foregroundColor(.accent).lineLimit(1).fixedSize()
                     if wide {
                         Text(tr("\(model.pieces.count) pieces", "\(model.pieces.count) 首"))
                             .foregroundColor(.faint)
                     }
-                    Spacer()
+                    Spacer(minLength: 0)
                     action("pianokeys", tr("Free play", "自由演奏"), text: g.size.width >= 440) { model.openFree() }
-                    action("square.and.arrow.down", tr("Import", "导入乐谱"), text: wide) { model.pickFiles() }
+                    action("music.note", tr("Sound", "音色"), text: wide) { model.choosingSound = true }
+                    action("square.and.arrow.down", tr("Import", "导入"), text: wide) { model.pickFiles() }
                     action("globe", tr("中文", "English"), text: wide) { model.toggleLanguage() }
                 }
-                .padding(.horizontal, 20).padding(.vertical, 10)
+                .padding(.horizontal, narrow ? 12 : 20).padding(.vertical, 10)
 
                 if wide {
                     columns(Text(tr("Title", "曲名")), Text(tr("Composer", "作曲")), Text(tr("Level", "难度")),

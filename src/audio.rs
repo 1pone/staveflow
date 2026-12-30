@@ -1,24 +1,26 @@
 //! 发声与播放时钟。音序器跑在音频回调里，画面读取它的位置，所以声画不会漂移。
 
+use crate::lang::tr;
 use crate::score::{Score, TPQ, TimeMap};
 use crate::t;
-use anyhow::{Result, anyhow};
-use rustysynth::{SoundFont, Synthesizer, SynthesizerSettings};
+use anyhow::{Result, anyhow, bail};
+use rustysynth::{SoundFont, SoundFontError, Synthesizer, SynthesizerSettings};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{Receiver, Sender};
 #[cfg(feature = "terminal")]
 use {
-    crate::lang::tr,
     anyhow::Context,
     cpal::traits::{DeviceTrait, HostTrait, StreamTrait},
-    std::sync::mpsc::{Sender, channel},
+    std::sync::mpsc::channel,
     std::time::{Duration, Instant},
 };
 
 const LIVE: i32 = 2;
 /// 内置音色偏轻，补一点增益。
-const GAIN: f32 = 2.0;
+pub const GAIN: f32 = 2.0;
+/// 内置音色试奏一段的响度（不加增益），其他音色向它看齐。
+const LOUDNESS: f32 = 0.06;
 /// 音序器的时间粒度（采样数），44.1kHz 下约 1.5ms。
 const CHUNK: usize = 64;
 /// 跳转后隔这么多秒才恢复踏板。合成器在渲染时才真正松开音，立刻踩回去会把旧的音留住。
@@ -39,6 +41,8 @@ pub struct Ev {
 }
 
 pub enum Cmd {
+    /// 换一套音色。换下来的那套送回去，不在音频线程里释放
+    Voice(Box<Voice>, Sender<Box<Voice>>),
     Load(Vec<Ev>, f64),
     Play(bool),
     Seek(f64),
@@ -129,8 +133,60 @@ pub fn beat_len(time: (u32, u32)) -> i64 {
     }
 }
 
-pub struct Engine {
+/// 一套可以出声的音色。
+pub struct Voice {
     synth: Synthesizer,
+    gain: f32,
+}
+
+impl Voice {
+    pub fn new(sf: &Arc<SoundFont>, sr: u32, gain: f32) -> Result<Voice> {
+        let mut set = SynthesizerSettings::new(sr as i32);
+        set.maximum_polyphony = 128;
+        let synth = Synthesizer::new(sf, &set).map_err(|e| {
+            anyhow!(t!(
+                "Could not start the synthesizer: {e}",
+                "合成器初始化失败：{e}"
+            ))
+        })?;
+        Ok(Voice { synth, gain })
+    }
+
+    /// 音色库录得有轻有重：先试奏一段，把响度调到和内置音色一样。
+    pub fn matched(sf: &Arc<SoundFont>, sr: u32) -> Result<Voice> {
+        let mut v = Voice::new(sf, sr, GAIN)?;
+        let rms = v.loudness(sr);
+        if rms < 1e-5 {
+            bail!(tr(
+                "This soundfont makes no sound on the piano keys",
+                "这个音色库在钢琴键上没有声音"
+            ));
+        }
+        v.gain = (GAIN * LOUDNESS / rms).clamp(0.05, 40.0);
+        Ok(v)
+    }
+
+    /// 从低到高弹几个音，返回整段的均方根。
+    fn loudness(&mut self, sr: u32) -> f32 {
+        self.synth.set_master_volume(1.0);
+        let n = sr as usize / 4;
+        let (mut l, mut r) = (vec![0.0; n], vec![0.0; n]);
+        let mut sum = 0.0;
+        let keys = [36, 48, 55, 60, 64, 67, 72, 84];
+        for k in keys {
+            self.synth.note_on(0, k, 80);
+            self.synth.render(&mut l, &mut r);
+            self.synth.note_off(0, k);
+            sum += l.iter().chain(&r).map(|x| x * x).sum::<f32>();
+        }
+        self.synth.reset();
+        (sum / (keys.len() * n * 2) as f32).sqrt()
+    }
+}
+
+pub struct Engine {
+    voice: Voice,
+    volume: f32,
     rx: Receiver<Cmd>,
     shared: Arc<Shared>,
     sr: f64,
@@ -153,23 +209,10 @@ pub struct Engine {
 }
 
 impl Engine {
-    pub fn new(
-        sf: &Arc<SoundFont>,
-        sr: u32,
-        rx: Receiver<Cmd>,
-        shared: Arc<Shared>,
-    ) -> Result<Engine> {
-        let mut set = SynthesizerSettings::new(sr as i32);
-        set.maximum_polyphony = 128;
-        let mut synth = Synthesizer::new(sf, &set).map_err(|e| {
-            anyhow!(t!(
-                "Could not start the synthesizer: {e}",
-                "合成器初始化失败：{e}"
-            ))
-        })?;
-        synth.set_master_volume(0.8 * GAIN);
-        Ok(Engine {
-            synth,
+    pub fn new(voice: Voice, sr: u32, rx: Receiver<Cmd>, shared: Arc<Shared>) -> Engine {
+        let mut e = Engine {
+            voice,
+            volume: 0.8,
             rx,
             shared,
             sr: f64::from(sr),
@@ -188,13 +231,20 @@ impl Engine {
             free_n: 0,
             click: (0.0, 0.0, 0.0),
             buf: (vec![0.0; CHUNK], vec![0.0; CHUNK]),
-        })
+        };
+        e.set_volume(e.volume);
+        e
+    }
+
+    fn set_volume(&mut self, v: f32) {
+        self.volume = v;
+        self.voice.synth.set_master_volume(v * self.voice.gain);
     }
 
     fn quiet(&mut self) {
         for ch in 0..2 {
-            self.synth.process_midi_message(ch, 0xB0, 64, 0);
-            self.synth.note_off_all_channel(ch, false);
+            self.voice.synth.process_midi_message(ch, 0xB0, 64, 0);
+            self.voice.synth.note_off_all_channel(ch, false);
         }
     }
 
@@ -217,13 +267,22 @@ impl Engine {
     fn pedal(&mut self, d: bool) {
         self.repedal = None;
         for ch in 0..2 {
-            self.synth
+            self.voice
+                .synth
                 .process_midi_message(ch, 0xB0, 64, if d { 127 } else { 0 });
         }
     }
 
     fn cmd(&mut self, c: Cmd) {
         match c {
+            Cmd::Voice(mut v, back) => {
+                std::mem::swap(&mut self.voice, &mut v);
+                self.set_volume(self.volume);
+                if self.playing {
+                    self.restore_pedal();
+                }
+                let _ = back.send(v);
+            }
             Cmd::Load(ev, end) => {
                 self.ev = ev;
                 self.end = end;
@@ -247,26 +306,29 @@ impl Engine {
             Cmd::Mute(h, m) => {
                 self.mute[h as usize & 1] = m;
                 if m {
-                    self.synth.note_off_all_channel(i32::from(h & 1), false);
+                    self.voice
+                        .synth
+                        .note_off_all_channel(i32::from(h & 1), false);
                 }
             }
             Cmd::Loop(l) => self.lp = l,
-            Cmd::Volume(v) => self.synth.set_master_volume(v * GAIN),
+            Cmd::Volume(v) => self.set_volume(v),
             Cmd::Metronome(m) => self.metro = m,
             Cmd::FreeMetronome(b) => {
                 self.free = b;
                 self.free_t = 0.0;
                 self.free_n = 0;
             }
-            Cmd::LiveOn(k, v) => self.synth.note_on(LIVE, k.into(), v.into()),
-            Cmd::LiveOff(k) => self.synth.note_off(LIVE, k.into()),
+            Cmd::LiveOn(k, v) => self.voice.synth.note_on(LIVE, k.into(), v.into()),
+            Cmd::LiveOff(k) => self.voice.synth.note_off(LIVE, k.into()),
             Cmd::LivePedal(d) => {
-                self.synth
+                self.voice
+                    .synth
                     .process_midi_message(LIVE, 0xB0, 64, if d { 127 } else { 0 })
             }
             Cmd::LiveQuiet => {
-                self.synth.process_midi_message(LIVE, 0xB0, 64, 0);
-                self.synth.note_off_all_channel(LIVE, false);
+                self.voice.synth.process_midi_message(LIVE, 0xB0, 64, 0);
+                self.voice.synth.note_off_all_channel(LIVE, false);
             }
         }
     }
@@ -298,9 +360,9 @@ impl Engine {
                 while self.idx < self.ev.len() && self.ev[self.idx].t <= self.pos {
                     match self.ev[self.idx].k {
                         EvKind::On(h, k, v) if !self.mute[h as usize] => {
-                            self.synth.note_on(h.into(), k.into(), v.into())
+                            self.voice.synth.note_on(h.into(), k.into(), v.into())
                         }
-                        EvKind::Off(h, k) => self.synth.note_off(h.into(), k.into()),
+                        EvKind::Off(h, k) => self.voice.synth.note_off(h.into(), k.into()),
                         EvKind::Pedal(d) => self.pedal(d),
                         EvKind::Click(s) if self.metro => self.tick(s),
                         _ => {}
@@ -327,7 +389,7 @@ impl Engine {
                 }
             }
             let (l, r) = (&mut self.buf.0[..n], &mut self.buf.1[..n]);
-            self.synth.render(l, r);
+            self.voice.synth.render(l, r);
             for (i, f) in block.chunks_mut(channels).enumerate() {
                 let mut c = 0.0;
                 if self.click.2 > 0.001 {
@@ -351,6 +413,42 @@ impl Engine {
     }
 }
 
+/// 换一套音色的命令；换下来的在另一个线程里释放。
+pub fn swap(v: Voice) -> Cmd {
+    let (tx, rx) = std::sync::mpsc::channel();
+    // 网页里没有线程，用不到这里
+    std::thread::spawn(move || drop(rx.recv()));
+    Cmd::Voice(Box::new(v), tx)
+}
+
+/// 换音色后试听的一小段：一串踩着踏板的琶音，由轻到重，跨四个八度。
+pub fn preview() -> (Vec<Ev>, f64) {
+    let mut ev = vec![Ev {
+        t: 0.0,
+        k: EvKind::Pedal(true),
+    }];
+    for (i, k) in [36, 43, 52, 55, 60, 64, 67, 72, 76, 84]
+        .into_iter()
+        .enumerate()
+    {
+        ev.push(Ev {
+            t: 0.16 * i as f64,
+            k: EvKind::On(0, k, 58 + 4 * i as u8),
+        });
+    }
+    ev.push(Ev {
+        t: 3.4,
+        k: EvKind::Pedal(false),
+    });
+    for k in [36, 43, 52, 55, 60, 64, 67, 72, 76, 84] {
+        ev.push(Ev {
+            t: 3.4,
+            k: EvKind::Off(0, k),
+        });
+    }
+    (ev, 4.0)
+}
+
 fn soft(x: f32) -> f32 {
     if x.abs() < 0.8 {
         x
@@ -362,34 +460,48 @@ fn soft(x: f32) -> f32 {
 #[cfg(feature = "terminal")]
 pub struct Audio {
     pub tx: Sender<Cmd>,
+    pub sr: u32,
     pub shared: Arc<Shared>,
     /// 没有输出设备时给出原因，此时仍能静音播放。
     pub warning: Option<String>,
     _stream: Option<cpal::Stream>,
 }
 
+/// 内置音色。
 #[cfg(feature = "terminal")]
-pub fn load_soundfont(path: Option<&std::path::Path>) -> Result<Arc<SoundFont>> {
-    let bytes: std::borrow::Cow<[u8]> = match path {
-        Some(p) => std::fs::read(p)
-            .with_context(|| t!("Cannot read soundfont {}", "读不到音色库 {}", p.display()))?
-            .into(),
-        None => include_bytes!("../assets/soundfont/UprightPianoKW-small.sf2")
-            .as_slice()
-            .into(),
-    };
-    parse_soundfont(&bytes)
+pub fn builtin(sr: u32) -> Result<Voice> {
+    let sf = parse_soundfont(include_bytes!(
+        "../assets/soundfont/UprightPianoKW-small.sf2"
+    ))?;
+    Voice::new(&sf, sr, GAIN)
 }
 
-pub fn parse_soundfont(bytes: &[u8]) -> Result<Arc<SoundFont>> {
-    Ok(Arc::new(SoundFont::new(&mut &bytes[..]).map_err(|e| {
-        anyhow!(t!("Invalid soundfont: {e}", "音色库无效：{e}"))
+/// 磁盘上的音色库。
+#[cfg(feature = "terminal")]
+pub fn load_voice(p: &std::path::Path, sr: u32) -> Result<Voice> {
+    let why = || t!("Cannot read soundfont {}", "读不到音色库 {}", p.display());
+    let f = std::fs::File::open(p).with_context(why)?;
+    Voice::matched(&read_soundfont(&mut std::io::BufReader::new(f))?, sr)
+}
+
+pub fn parse_soundfont(mut bytes: &[u8]) -> Result<Arc<SoundFont>> {
+    read_soundfont(&mut bytes)
+}
+
+fn read_soundfont(r: &mut impl std::io::Read) -> Result<Arc<SoundFont>> {
+    Ok(Arc::new(SoundFont::new(r).map_err(|e| match e {
+        SoundFontError::UnsupportedSampleFormat => anyhow!(tr(
+            "Compressed soundfonts (.sf3) are not supported; use an .sf2 file",
+            "不支持压缩格式的音色库（.sf3），请用 .sf2"
+        )),
+        e => anyhow!(t!("Invalid soundfont: {e}", "音色库无效：{e}")),
     })?))
 }
 
 #[cfg(feature = "terminal")]
 impl Audio {
-    pub fn start(sf: &Arc<SoundFont>) -> Result<Audio> {
+    /// `voice` 按设备的采样率准备第一套音色。
+    pub fn start(voice: impl FnOnce(u32) -> Result<Voice>) -> Result<Audio> {
         let shared = Arc::new(Shared::default());
         let (tx, rx) = channel();
         let dev = cpal::default_host().default_output_device();
@@ -432,10 +544,12 @@ impl Audio {
                     };
                     match stream.and_then(|s| s.play().map(|_| s)) {
                         Ok(s) => {
-                            etx.send(Engine::new(sf, cfg.sample_rate, rx, shared.clone())?)
+                            let sr = cfg.sample_rate;
+                            etx.send(Engine::new(voice(sr)?, sr, rx, shared.clone()))
                                 .ok();
                             return Ok(Audio {
                                 tx,
+                                sr,
                                 shared,
                                 warning: None,
                                 _stream: Some(s),
@@ -455,12 +569,13 @@ impl Audio {
             }
         }
         // 没有声卡也照常走时间
-        let mut eng = Engine::new(sf, 22050, rx, shared.clone())?;
+        let sr = 22050;
+        let mut eng = Engine::new(voice(sr)?, sr, rx, shared.clone());
         std::thread::spawn(move || {
             let t0 = Instant::now();
             let (mut done, mut b) = (0u64, vec![0.0; 256]);
             loop {
-                while (done as f64) < t0.elapsed().as_secs_f64() * 22050.0 {
+                while (done as f64) < t0.elapsed().as_secs_f64() * f64::from(sr) {
                     eng.render(&mut b, 1);
                     done += 256;
                 }
@@ -469,6 +584,7 @@ impl Audio {
         });
         Ok(Audio {
             tx,
+            sr,
             shared,
             warning: Some(why),
             _stream: None,

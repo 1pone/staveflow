@@ -11,8 +11,10 @@ pub use clock::{Clock, Rec, SLICE};
 pub use ffi::*;
 
 use player::{Link, Player, keyboard};
+#[cfg(feature = "native")]
+use staveflow::sounds::Sounds;
 use staveflow::{
-    audio::{Cmd, Engine, Shared},
+    audio::{self, Cmd, Engine, Shared},
     engrave::{self, LiveNote},
     keys, lang,
     library::Library,
@@ -25,7 +27,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 #[cfg(feature = "native")]
 use {
-    staveflow::{audio, t},
+    staveflow::t,
     std::ffi::CStr,
     std::path::{Path, PathBuf},
 };
@@ -91,6 +93,8 @@ pub struct SFApp {
     header: Vec<SFPrim>,
     live: Vec<SFPrim>,
     rising: Vec<SFBlock>,
+    #[cfg(feature = "native")]
+    sound: Option<sounds::State>,
 }
 
 pub struct SFRender {
@@ -140,6 +144,8 @@ impl SFApp {
             header: vec![],
             live: vec![],
             rising: vec![],
+            #[cfg(feature = "native")]
+            sound: None,
         };
         a.rename();
         (a, ends)
@@ -162,6 +168,16 @@ impl SFApp {
             .iter()
             .map(|i| (cstring(&i.title), cstring(&i.composer)))
             .collect();
+    }
+
+    /// 换了音色后在曲库里试听一小段；正在演奏时不打扰。
+    pub fn preview(&mut self) {
+        if matches!(self.screen, Screen::Library) {
+            let (ev, end) = audio::preview();
+            self.link.send(Cmd::Load(ev, end));
+            self.link.send(Cmd::Speed(1.0));
+            self.link.send(Cmd::Play(true));
+        }
     }
 
     fn note_on(&mut self, m: u8, now: f64) {
@@ -259,11 +275,14 @@ pub unsafe extern "C" fn sf_app_new(
             .map(PathBuf::from)
             .ok_or_else(|| t!("No data folder", "没有数据目录"))?;
         let make = || -> anyhow::Result<_> {
+            let sounds_home = home.clone();
             let lib = Library::open(Some(home))?;
-            let sf = audio::load_soundfont(None)?;
-            let (a, ends) = SFApp::new(lib);
+            let mut list = Sounds::open(&sounds_home);
+            let (voice, problem) = list.start(sample_rate)?;
+            let (mut a, ends) = SFApp::new(lib);
+            a.sound = Some(sounds::State::new(list, problem));
             let shared = Arc::<Shared>::default();
-            let engine = Engine::new(&sf, sample_rate, ends.commands, shared.clone())?;
+            let engine = Engine::new(voice, sample_rate, ends.commands, shared.clone());
             let r = SFRender::new(engine, shared, ends.clock, sample_rate);
             Ok((a, r, ends.midi))
         };
@@ -421,6 +440,11 @@ macro_rules! view {
         })
     };
 }
+
+#[cfg(feature = "native")]
+mod sounds;
+#[cfg(feature = "native")]
+pub use sounds::*;
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sf_library_count(app: *const SFApp) -> usize {

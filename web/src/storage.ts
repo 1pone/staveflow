@@ -1,6 +1,4 @@
-// Imported scores, kept in this browser (IndexedDB) under their file name.
-
-let db: Promise<IDBDatabase> | undefined
+// Files kept in this browser (IndexedDB) under their name.
 
 const wait = <T>(r: IDBRequest<T>) =>
   new Promise<T>((ok, fail) => {
@@ -8,32 +6,54 @@ const wait = <T>(r: IDBRequest<T>) =>
     r.onerror = () => fail(r.error)
   })
 
-function open(): Promise<IDBDatabase> {
-  return (db ??= (() => {
-    const r = indexedDB.open('staveflow', 1)
-    r.onupgradeneeded = () => r.result.createObjectStore('scores')
-    return wait(r)
-  })())
+/** One database with a single store. */
+export class Files<T> {
+  private db?: Promise<IDBDatabase>
+
+  constructor(private name: string, private store: string) {}
+
+  private open(): Promise<IDBDatabase> {
+    return (this.db ??= (() => {
+      const r = indexedDB.open(this.name, 1)
+      r.onupgradeneeded = () => r.result.createObjectStore(this.store)
+      return wait(r)
+    })())
+  }
+
+  private async read() {
+    return (await this.open()).transaction(this.store).objectStore(this.store)
+  }
+
+  private async change(f: (s: IDBObjectStore) => void) {
+    const t = (await this.open()).transaction(this.store, 'readwrite')
+    f(t.objectStore(this.store))
+    await new Promise<void>((ok, fail) => {
+      t.oncomplete = () => ok()
+      t.onabort = t.onerror = () => fail(t.error)
+    })
+  }
+
+  /** All files in the order of their names. */
+  async all(): Promise<[string, T][]> {
+    const s = await this.read()
+    const [names, files] = await Promise.all([wait(s.getAllKeys()), wait(s.getAll())])
+    return names.map((n, i) => [String(n), files[i]])
+  }
+
+  async get(name: string): Promise<T | undefined> {
+    return wait((await this.read()).get(name))
+  }
+
+  put = (name: string, data: T) =>
+    // Asks the browser not to clean up by itself
+    Promise.all([this.change((s) => s.put(data, name)), navigator.storage?.persist?.().catch(() => false)])
+
+  delete = (name: string) => this.change((s) => s.delete(name))
 }
 
-async function change(f: (s: IDBObjectStore) => void) {
-  const t = (await open()).transaction('scores', 'readwrite')
-  f(t.objectStore('scores'))
-  await new Promise<void>((ok, fail) => {
-    t.oncomplete = () => ok()
-    t.onabort = t.onerror = () => fail(t.error)
-  })
-}
+const scores = new Files<Uint8Array>('staveflow', 'scores')
 
-/** All files in the order of their names. */
-export async function loadScores(): Promise<[string, Uint8Array][]> {
-  const s = (await open()).transaction('scores').objectStore('scores')
-  const [names, files] = await Promise.all([wait(s.getAllKeys()), wait(s.getAll())])
-  return names.map((n, i) => [String(n), new Uint8Array(files[i])])
-}
-
-export const saveScore = (name: string, data: Uint8Array) =>
-  // Asks the browser not to clean up by itself
-  Promise.all([change((s) => s.put(data, name)), navigator.storage?.persist?.().catch(() => false)])
-
-export const deleteScore = (name: string) => change((s) => s.delete(name))
+export const loadScores = async (): Promise<[string, Uint8Array][]> =>
+  (await scores.all()).map(([n, d]) => [n, new Uint8Array(d)])
+export const saveScore = scores.put
+export const deleteScore = scores.delete

@@ -6,6 +6,7 @@ const sizes = {
   portrait: { viewport: { width: 834, height: 1210 }, deviceScaleFactor: 2, hasTouch: true, isMobile: true },
   landscape: { viewport: { width: 1210, height: 834 }, deviceScaleFactor: 2, hasTouch: true, isMobile: true },
   desktop: { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 },
+  small: { viewport: { width: 320, height: 568 }, deviceScaleFactor: 2, hasTouch: true, isMobile: true },
   phone: { viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, hasTouch: true, isMobile: true },
 }
 const only = process.argv.slice(2)
@@ -23,6 +24,7 @@ await Promise.all(Object.entries(sizes).filter(([n]) => !only.length || only.inc
   }
   await go('', 'library')
   await go('lang=zh', 'library-zh')
+  await go('lang=en', 'sounds', () => p.evaluate(() => window.staveflow.model.showSounds(true)))
   // Moments of the iPad pictures
   await go('lang=en&open=3&seek=7.3', 'entertainer')
   await go('open=4&seek=268', 'nocturne')

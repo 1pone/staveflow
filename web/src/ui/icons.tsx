@@ -18,6 +18,8 @@ const shapes = {
   globe: <><circle cx="12" cy="12" r="8.5" /><path d="M3.5 12h17M12 3.5c5 5 5 12 0 17M12 3.5c-5 5-5 12 0 17M5.5 7.3c4 2 9 2 13 0M5.5 16.7c4-2 9-2 13 0" strokeWidth="1.4" /></>,
   eraser: <path d="m4 14.5 9.5-9.5a1.5 1.5 0 0 1 2.1 0l4 4a1.5 1.5 0 0 1 0 2.1L12 18.7a1.5 1.5 0 0 1-1 .4H8.5a1.5 1.5 0 0 1-1-.4L4 16.6a1.5 1.5 0 0 1 0-2.1ZM8.7 9.8l6 6" />,
   trash: <path d="M4 6.5h16M9 6.5V4.5h6v2M6 6.5 7 20h10l1-13.5M10 10.5v6M14 10.5v6" />,
+  note: <><path d="M9 17.5V5.5l10.5-2v12" /><ellipse cx="6.6" cy="17.6" rx="2.6" ry="2.1" fill="currentColor" /><ellipse cx="17.1" cy="15.6" rx="2.6" ry="2.1" fill="currentColor" /></>,
+  close: <path d="m6 6 12 12M18 6 6 18" />,
   minus: <path d="M5.5 12h13" />,
   plus: <path d="M5.5 12h13M12 5.5v13" />,
 } satisfies Record<string, ReactNode>

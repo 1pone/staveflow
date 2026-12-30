@@ -2,9 +2,9 @@
 import { chromium } from 'playwright-core'
 import { serve } from '../scripts/serve.mjs'
 
-export async function launch({ headless = true } = {}) {
+export async function launch({ headless = true, extra } = {}) {
   // Below the root, as on GitHub Pages
-  const server = await serve(0, '/some/folder/')
+  const server = await serve(0, '/some/folder/', extra)
   const browser = await chromium.launch({
     channel: 'chrome', headless,
     // The real graphics chip instead of the software renderer; no sound from the speakers
