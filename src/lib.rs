@@ -1,9 +1,11 @@
 pub mod app;
 pub mod audio;
+pub mod bench;
 pub mod engrave;
 pub mod gfx;
 pub mod import_midi;
 pub mod import_xml;
+pub mod jbroot;
 pub mod keys;
 pub mod lang;
 pub mod library;

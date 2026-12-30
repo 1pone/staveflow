@@ -3,7 +3,7 @@
 use crate::audio;
 use crate::lang::tr;
 use crate::score::{Score, TimeMap};
-use crate::{import_midi, import_xml, t};
+use crate::{import_midi, import_xml, jbroot, t};
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -87,12 +87,12 @@ pub fn item(score: Score, path: Option<PathBuf>) -> Item {
 
 /// 存放曲库和设置的目录。
 pub fn home() -> Result<PathBuf> {
-    Ok(match std::env::var_os("STAVEFLOW_HOME") {
+    Ok(jbroot::real(match std::env::var_os("STAVEFLOW_HOME") {
         Some(d) => d.into(),
         None => dirs::data_dir()
             .context(tr("Cannot find the user data folder", "找不到用户数据目录"))?
             .join("staveflow"),
-    })
+    }))
 }
 
 pub struct Library {
@@ -213,10 +213,10 @@ pub fn clean_path(s: &str) -> PathBuf {
         }
         o
     };
-    match s.strip_prefix("~/") {
+    jbroot::real(match s.strip_prefix("~/") {
         Some(r) => dirs::home_dir().unwrap_or_default().join(r),
         None => PathBuf::from(s),
-    }
+    })
 }
 
 /// 路径补全：返回公共前缀补全后的文本和候选名。

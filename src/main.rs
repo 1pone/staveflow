@@ -13,9 +13,8 @@ use crossterm::{
 };
 use ratatui::{Terminal, backend::CrosstermBackend};
 use staveflow::lang::{self, tr};
-use staveflow::{app::App, audio, gfx, library, midi_in, t};
+use staveflow::{app::App, audio, gfx, jbroot, library, midi_in, t};
 use std::io::{self, IsTerminal, Write};
-use std::path::Path;
 use std::time::{Duration, Instant};
 
 const HELP: &str = "\
@@ -27,6 +26,7 @@ Usage:
   staveflow free               go straight to free play
   staveflow import <file>...   import files into the library
   staveflow list               list the library
+  staveflow bench              find out what limits the frame rate in this terminal
 
 Options:
   --graphics auto|image|text   how to draw the score (default: auto-detect)
@@ -46,6 +46,7 @@ Staveflow — 终端里的钢琴谱：滚动五线谱 + 瀑布图 + 琴键
   staveflow free               直接进入自由演奏
   staveflow import <文件>...   导入到曲库
   staveflow list               列出曲库
+  staveflow bench              检查当前终端里帧率卡在哪
 
 选项：
   --graphics auto|image|text   谱面显示方式，默认自动检测
@@ -129,7 +130,7 @@ fn main() -> Result<()> {
             }
             let mut failed = 0;
             for f in &rest[1..] {
-                match lib.import(Path::new(f)) {
+                match lib.import(&jbroot::real(f.into())) {
                     Ok((i, new)) => {
                         let title = &lib.items[i].title;
                         println!(
@@ -157,9 +158,15 @@ fn main() -> Result<()> {
         }
         _ => {}
     }
+    if rest.first().is_some_and(|r| r == "bench") {
+        return staveflow::bench::run(match graphics.as_str() {
+            "auto" => None,
+            g => Some(g == "image"),
+        });
+    }
     let free = rest.first().is_some_and(|r| r == "free");
     let direct = match rest.first().filter(|_| !free) {
-        Some(f) => Some(library::load_file(Path::new(f))?.1),
+        Some(f) => Some(library::load_file(&jbroot::real(f.into()))?.1),
         None => None,
     };
     if !io::stdout().is_terminal() || !io::stdin().is_terminal() {
@@ -169,7 +176,7 @@ fn main() -> Result<()> {
         ));
     }
 
-    let sf = audio::load_soundfont(sf2.as_deref())?;
+    let sf = audio::load_soundfont(sf2.map(|p| jbroot::real(p.into())).as_deref())?;
     let audio = audio::Audio::start(&sf)?;
     let midi = midi_in::spawn(audio.tx.clone());
 

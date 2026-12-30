@@ -348,10 +348,10 @@ pub struct Audio {
     _stream: Option<cpal::Stream>,
 }
 
-pub fn load_soundfont(path: Option<&str>) -> Result<Arc<SoundFont>> {
+pub fn load_soundfont(path: Option<&std::path::Path>) -> Result<Arc<SoundFont>> {
     let bytes: std::borrow::Cow<[u8]> = match path {
         Some(p) => std::fs::read(p)
-            .with_context(|| t!("Cannot read soundfont {p}", "读不到音色库 {p}"))?
+            .with_context(|| t!("Cannot read soundfont {}", "读不到音色库 {}", p.display()))?
             .into(),
         None => include_bytes!("../assets/soundfont/UprightPianoKW-small.sf2")
             .as_slice()
