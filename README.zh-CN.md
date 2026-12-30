@@ -2,7 +2,7 @@
 
 [English](README.md) | 简体中文
 
-终端里的钢琴谱：上面是滚动五线谱，中间是瀑布图，下面是 88 键钢琴，边看边出声。
+能在终端、iPad 和浏览器里使用的钢琴谱：上面是滚动五线谱，中间是瀑布图，下面是 88 键钢琴，边看边出声。
 
 ![Staveflow 正在演奏肖邦 C 小调夜曲 Op. 48 No. 1 第 48 小节](docs/screenshot.png)
 
@@ -13,6 +13,20 @@
 - **单个程序**：音色、乐谱字体和内置乐曲都打包在内。
 
 界面默认是英文。在曲库里按 `l` 可以切换中英文，选择会被记住；也可以用 `--lang zh` 或 `--lang en` 只指定这一次。
+
+## 三种用法
+
+| | 适合 | 开始使用 |
+|---|---|---|
+| **终端版** | Mac，在终端窗口里用 | [安装](#安装与运行) |
+| **iPad 版** | 已越狱或能侧载的 iPad、iPhone，支持触摸和 MIDI 键盘 | [说明](ios/README.zh-CN.md) |
+| **网页版** | 有新版浏览器的电脑、平板或手机 | [说明](web/README.zh-CN.md) |
+
+三个版本使用同一个引擎，功能也一致。本页下面介绍的是终端版。
+
+| iPad 版 | 网页版 |
+|---|---|
+| [![iPad 上的 Staveflow](docs/ipad.png)](ios/README.zh-CN.md) | [![浏览器里的 Staveflow](docs/web.png)](web/README.zh-CN.md) |
 
 ## 安装与运行
 
@@ -120,6 +134,8 @@ echo "$TERM_PROGRAM $TERM_PROGRAM_VERSION | tmux=$TMUX | ssh=$SSH_CONNECTION"
 cargo test --release
 cargo run --release --example snapshot -- 4 /tmp/nocturne 3 231   # 不开终端，导出谱面 PNG 和 WAV
 ```
+
+iPad 版在 [`ios/`](ios/README.zh-CN.md#构建)，网页版在 [`web/`](web/README.zh-CN.md#构建)。它们使用同一份 Rust 代码，改动 `src/` 会影响三个版本。
 
 ### 发布新版本
 

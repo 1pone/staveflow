@@ -1,6 +1,8 @@
+#[cfg(feature = "terminal")]
 pub mod app;
 pub mod audio;
 pub mod engrave;
+#[cfg(feature = "terminal")]
 pub mod gfx;
 pub mod import_midi;
 pub mod import_xml;

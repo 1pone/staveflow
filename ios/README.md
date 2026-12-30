@@ -1,0 +1,80 @@
+# Staveflow for iPad
+
+English | [简体中文](README.zh-CN.md)
+
+The scrolling staff, waterfall and 88-key piano of [Staveflow](../README.md) as a native, touch-first app. It needs iOS 15 or later and also runs on iPhones.
+
+![The Entertainer in the iPad app, with the left hand muted and a loop set](../docs/ipad.png)
+
+## Install
+
+The app is not in the App Store. Get the file for your device from [Releases](https://github.com/1pone/staveflow/releases), or [build it](#build).
+
+| Your device | File | How |
+|---|---|---|
+| Rootless jailbreak, such as Dopamine | `staveflow-app_<version>_rootless.deb` | `sudo dpkg -i <file>` |
+| roothide jailbreak, such as Relaxin | `staveflow-app_<version>_roothide.deb` | `sudo dpkg -i <file>` |
+| TrollStore, or a sideloading tool that signs apps again | `Staveflow_<version>.ipa` | Open it in that tool |
+
+If you are not sure which .deb you need, run `dpkg --print-architecture`: `iphoneos-arm64` is rootless, `iphoneos-arm64e` is roothide.
+
+So far the app has been tested in the iOS 17.5 simulator only, not on a real iPad.
+
+## Use
+
+**Library.** Tap a piece to open it. *Import* takes `.mid`, `.midi`, `.musicxml`, `.xml` and `.mxl` files; you can also send a file to Staveflow from another app. *中文* / *English* switches the language.
+
+**Playing a score**
+
+| To | Do this |
+|---|---|
+| Play or pause | Tap the staff or the waterfall, or ▶ |
+| Move through the piece | Drag the staff, the waterfall or the progress bar; tap the measure number to go to a measure |
+| See more or less of the waterfall | Pinch it |
+| Practise one hand | Tap *Left* or *Right* to mute that hand and play it yourself |
+| Loop a passage | Tap the loop button at the start, again at the end, and a third time to clear it |
+| Reset the speed | Tap the percentage |
+
+The piano keys can be played at any time. Notes you play are shown in green.
+
+**Free play.** Play on the screen with several fingers, or on a MIDI or computer keyboard. The staff and the waterfall show what you play.
+
+![Free play, with the letters of a computer keyboard on the piano](../docs/ipad-free-play.png)
+
+**MIDI keyboards** are found when you connect them, with velocity and the sustain pedal.
+
+**Computer keyboards** use the [same keys as the terminal version](../README.md#usage), except `g`. In free play, ↑ ↓ change the volume, PgUp / PgDn the tempo, and Backspace clears the notes.
+
+## Good to know
+
+- Playback stops when you leave the app or lock the screen.
+- Installed from a .deb, the app shares its library with the command line version: a score deleted in one is gone from the other. Scores are in `~/Library/Application Support/staveflow`, inside the jailbreak root on roothide.
+- Installed from the .ipa, scores are in the app's Documents folder, which the Files app shows.
+- The [limits of the staff](../README.md#known-limitations) are those of the terminal version.
+
+## Build
+
+```bash
+rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+ios/build.sh        # also needs Xcode, xcodegen and dpkg-deb
+```
+
+This puts the three files above in `ios/build`, and the simulator app in `ios/build/products/Release-iphonesimulator/Staveflow.app` (`xcrun simctl install booted <path>`).
+
+`ios/build.sh test <simulator id>` runs the Swift tests; `cargo test` in `ios/core` tests the C interface.
+
+## How it works
+
+Parsing, engraving, sequencing and synthesis are the Rust code in `../src`. Swift only draws, handles input and plays the samples.
+
+| Path | Contents |
+|---|---|
+| `core/include/staveflow_core.h` | The C interface, with its rules for threads and memory |
+| `core/src` | Its implementation: playback state, and the clock that allows for output latency |
+| `App/Render` | Metal: static buffers per piece, a glyph atlas, colours chosen in the shader |
+| `App/AudioOutput.swift` | Audio session and the render callback, which is the clock |
+| `App/AppModel.swift` | Connects the engine, sound, MIDI and the interface |
+| `App/Storage.swift` | Finds the data folder |
+| `App/Views` | SwiftUI controls |
+
+Start the app with `-perf` to log the frame rate and the time per frame; `-open <n> -seek <seconds> -play`, `-free` and `-lang en|zh` go straight to a screen (see `LaunchOptions` in `App/App.swift`).

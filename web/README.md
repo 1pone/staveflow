@@ -1,0 +1,97 @@
+# Staveflow for the web
+
+English | [简体中文](README.zh-CN.md)
+
+[Staveflow](../README.md) in a browser: the scrolling staff, waterfall and 88-key piano of the [iPad app](../ios/README.md), on a computer, tablet or phone. Nothing to install, and scores you import stay on your device.
+
+![Chopin's Nocturne in C minor in the web app](../docs/web.png)
+
+## Browsers
+
+| Browser | Works | MIDI keyboard |
+|---|---|---|
+| Chrome, Edge 94 or newer | Yes; tested in Chrome on a Mac | Yes |
+| Safari 15.4 or newer | Yes; tested only in the iOS 17.5 simulator | No, Safari does not support it |
+| Firefox 100 or newer | Should work, not tested | Not tested |
+
+No browser on an iPad or iPhone can use a MIDI keyboard; use the [iPad app](../ios/README.md) for that.
+
+## Use
+
+The first visit downloads the piano sound (about 7 MB compressed). After that the app also works offline.
+
+**Library.** Click a piece to open it. Import `.mid`, `.midi`, `.musicxml`, `.xml` and `.mxl` files with *Import*, or drag them into the window. *中文* / *English* switches the language.
+
+**Playing a score**
+
+| To | Do this |
+|---|---|
+| Play or pause | Click the staff or the waterfall, or ▶ |
+| Move through the piece | Drag the staff, the waterfall or the progress bar; click the measure number to go to a measure |
+| See more or less of the waterfall | Pinch it, or hold Ctrl and turn the mouse wheel |
+| Practise one hand | Click *Left* or *Right* to mute that hand and play it yourself |
+| Loop a passage | Click the loop button at the start, again at the end, and a third time to clear it |
+| Reset the speed | Click the percentage |
+
+**Free play.** Play with the mouse, your fingers, or a computer or MIDI keyboard. For MIDI, click *Connect MIDI keyboard* and allow access; velocity and the sustain pedal work.
+
+**Keys** are the [same as in the terminal version](../README.md#usage), except `g`. In free play, ↑ ↓ change the volume, PgUp / PgDn the tempo, and Backspace clears the notes.
+
+## Good to know
+
+- Playback pauses when you switch to another tab or lock the screen.
+- Imported scores are kept in this browser only. Safari may delete them if you do not open the site for a week; adding it to the home screen avoids that.
+- With Bluetooth headphones the picture may run ahead of the sound, because not every browser reports the delay.
+- `.mxl` files must use the usual compression (deflate or none).
+
+## Build
+
+```bash
+rustup target add wasm32-unknown-unknown
+cd web
+npm install
+npm run dev        # development, reloads when TypeScript changes
+npm run build      # production build into web/dist
+npm run preview    # serves web/dist at http://127.0.0.1:4173
+```
+
+Needs Rust 1.89 and Node 20 or newer. After changes to Rust code run `npm run core`.
+
+`dist` is a plain static folder. It works on any web server, in any folder and without special
+headers, but not from `file://`. Away from `localhost` it needs https, which browsers require for
+AudioWorklet, MIDI and offline use. Let the server compress `.js`, `.css` and `.wasm`.
+
+## Tests
+
+```bash
+cd web/core && cargo test    # commands and clock between the two engine instances, import, glyphs
+npm test                     # the production build in the installed Google Chrome
+npm run perf                 # frame rate, time per frame, share of time used by sound, sizes
+node test/shots.mjs          # screenshots into test/out/shots
+node test/safari.mjs <id of a booted iOS simulator>    # needs "Allow Remote Automation" in Safari
+```
+
+`?open=<n>&seek=<seconds>`, `?free` and `?lang=en|zh` go straight to a screen; `?debug` gives the
+tests access to the app as `window.staveflow`.
+
+## How it works
+
+Parsing, engraving, sequencing, synthesis and the playback state are the Rust code in `../src` and `../ios/core`, compiled to WebAssembly. TypeScript only draws, handles input and stores files. Drawing needs WebGL 2, sound needs AudioWorklet.
+
+| Path | Contents |
+|---|---|
+| `core/src/lib.rs` | What the browser needs on top of the C interface of the iPad app: files from memory, flat arrays |
+| `core/src/packet.rs` | Commands as bytes, from the page to the audio engine |
+| `core/build.rs` | Takes the outlines of the glyphs in use from Bravura, so that the font itself is not downloaded |
+| `scripts/core.mjs` | Compiles the engine, drops what TypeScript does not call, optimises |
+| `src/engine/worklet.js` | The audio engine in its own WebAssembly instance; its callback is the clock |
+| `src/engine/audio.ts` | AudioContext, soundfont, and the relation between the audio clock and the screen |
+| `src/model.ts` | Connects engine, sound, MIDI, storage and interface; keyboard shortcuts |
+| `src/render` | WebGL 2, ported from the Metal renderer: static buffers per piece, colours chosen in the shader |
+| `src/ui` | React: buttons, lists and panels. The stage is one canvas that React only gives a place |
+| `sw.js` | Offline use after the first visit |
+
+The same `.wasm` is loaded twice, because a page and an AudioWorklet can only share memory on
+servers that send special headers. The page sends commands; the worklet answers about a hundred
+times a second which part of the piece is audible when. The picture follows that, minus the output
+latency the browser reports.

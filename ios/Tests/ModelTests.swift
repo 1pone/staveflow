@@ -1,0 +1,211 @@
+import CoreMIDI
+import StaveflowCore
+import SwiftUI
+import UniformTypeIdentifiers
+import XCTest
+@testable import Staveflow
+
+final class ModelTests: XCTestCase {
+    private var model: AppModel!
+
+    override func setUpWithError() throws {
+        model = try AppModel()
+    }
+
+    private func eventually(_ what: String, until done: () -> Bool) {
+        let end = Date() + 3
+        while !done(), Date() < end { RunLoop.main.run(until: Date() + 0.02) }
+        XCTAssertTrue(done(), what)
+    }
+
+    private func keys() -> [UInt8] {
+        var k = [UInt8](repeating: 0, count: 128)
+        sf_keys(model.app, &k)
+        return k
+    }
+
+    func testImportOpenAndDelete() throws {
+        // A one-note MIDI file: format 0, 480 ticks per quarter
+        let track: [UInt8] = [0, 0x90, 60, 90, 0x87, 0x40, 0x80, 60, 0, 0, 0xFF, 0x2F, 0]
+        let bytes: [UInt8] = Array("MThd".utf8) + [0, 0, 0, 6, 0, 0, 0, 1, 1, 0xE0]
+            + Array("MTrk".utf8) + [0, 0, 0, UInt8(track.count)] + track
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("测试 \(UUID().uuidString).mid")
+        try Data(bytes).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let before = model.pieces.count
+        model.openFile(url)
+        XCTAssertEqual(model.screen, .play)
+        XCTAssertEqual(model.pieces.count, before + 1)
+        XCTAssertTrue(model.pieces[model.selected].imported)
+        // Still there after a restart
+        let again = try AppModel()
+        XCTAssertEqual(again.pieces.count, before + 1)
+        model.close()
+        model.delete(model.pieces[model.selected])
+        XCTAssertEqual(model.pieces.count, before)
+
+        try Data("not a score".utf8).write(to: url)
+        XCTAssertNil(model.importFile(url))
+        XCTAssertEqual(model.toast?.bad, true)
+    }
+
+    func testMIDIKeyboardPlaysAndUnplugs() throws {
+        var client = MIDIClientRef(), source = MIDIEndpointRef()
+        MIDIClientCreateWithBlock("Test" as CFString, &client, nil)
+        defer { MIDIClientDispose(client) }
+        XCTAssertEqual(MIDISourceCreateWithProtocol(client, "Virtual Keyboard" as CFString, ._1_0, &source), noErr)
+        eventually("the keyboard is found while the app runs") { model.devices.contains("Virtual Keyboard") }
+        model.open(0)
+        func send(_ words: [UInt32]) {
+            var list = MIDIEventList()
+            let p = MIDIEventListInit(&list, ._1_0)
+            _ = MIDIEventListAdd(&list, MemoryLayout<MIDIEventList>.size, p, 0, words.count, words)
+            MIDIReceivedEventList(source, &list)
+        }
+        send([0x2090_4864, 0x2090_4C50]) // two notes in one packet
+        eventually("both notes are shown in green") { keys()[72] == 3 && keys()[76] == 3 }
+        send([0x2080_4800])
+        eventually("released") { keys()[72] == 0 && keys()[76] == 3 }
+        MIDIEndpointDispose(source)
+        eventually("unplugging releases what was held") { keys()[76] == 0 && !model.devices.contains("Virtual Keyboard") }
+        model.close()
+    }
+
+    private final class Finger: UITouch {
+        var at = CGPoint.zero
+        override func location(in view: UIView?) -> CGPoint { at }
+    }
+
+    private var window: UIWindow!
+
+    private func stage() throws -> StageView {
+        let stage = StageView(model: model, renderer: try XCTUnwrap(Stage.renderer))
+        window = UIWindow(frame: CGRect(x: 0, y: 0, width: 1000, height: 700))
+        stage.frame = window.bounds
+        window.addSubview(stage)
+        window.isHidden = false
+        stage.layoutIfNeeded()
+        RunLoop.main.run(until: Date() + 0.2) // a frame, which settles the visible keys
+        return stage
+    }
+
+    private func finger(_ x: CGFloat, _ y: CGFloat) -> Finger {
+        let f = Finger()
+        f.at = CGPoint(x: x, y: y)
+        return f
+    }
+
+    func testTapDragAndPinch() throws {
+        model.open(3)
+        let stage = try stage()
+        var a = finger(700, 100)
+        stage.touchesBegan([a], with: nil)
+        stage.touchesEnded([a], with: nil)
+        XCTAssertTrue(model.play.playing, "a tap starts playback")
+
+        a = finger(700, 100)
+        stage.touchesBegan([a], with: nil)
+        for x in stride(from: CGFloat(690), through: 200, by: -10) {
+            a.at.x = x
+            stage.touchesMoved([a], with: nil)
+        }
+        XCTAssertFalse(model.play.playing, "suspended while dragging")
+        stage.touchesEnded([a], with: nil)
+        XCTAssertTrue(model.play.playing, "and goes on afterwards")
+        RunLoop.main.run(until: Date() + 0.1)
+        XCTAssertGreaterThan(model.play.measure, 0)
+
+        // One finger on the staff, one on the waterfall; twice as far apart shows half the time
+        a = finger(500, 250)
+        let b = finger(500, 350)
+        stage.touchesBegan([a], with: nil)
+        stage.touchesBegan([b], with: nil)
+        (a.at.y, b.at.y) = (200, 400)
+        stage.touchesMoved([a, b], with: nil)
+        stage.touchesEnded([a, b], with: nil)
+        RunLoop.main.run(until: Date() + 0.1)
+        XCTAssertEqual(model.play.window, 1.5, accuracy: 0.01)
+        XCTAssertTrue(model.play.playing, "a pinch is not a tap")
+        model.close()
+    }
+
+    func testChordAndSlideWithSeveralFingers() throws {
+        model.openFree()
+        let stage = try stage()
+        // Twenty white keys of 50 points, starting at C3
+        let fingers = [0, 2, 4].map { finger(25 + 50 * $0, 690) }
+        stage.touchesBegan(Set(fingers), with: nil)
+        XCTAssertEqual(keys().indices.filter { keys()[$0] != 0 }, [48, 52, 55])
+        fingers[2].at.x += 50
+        stage.touchesMoved([fingers[2]], with: nil)
+        XCTAssertEqual(keys().indices.filter { keys()[$0] != 0 }, [48, 52, 57])
+        // A black key, higher up
+        fingers[2].at = CGPoint(x: 50, y: 480)
+        stage.touchesMoved([fingers[2]], with: nil)
+        XCTAssertEqual(keys().indices.filter { keys()[$0] != 0 }, [48, 49, 52])
+        stage.touchesEnded(Set(fingers[..<2]), with: nil)
+        stage.touchesCancelled([fingers[2]], with: nil)
+        XCTAssertEqual(keys(), [UInt8](repeating: 0, count: 128))
+        model.close()
+    }
+
+    /// The real audio path: the system calls the engine, and the position moves with it.
+    func testAudioOutputRunsTheClock() throws {
+        model.activate()
+        model.open(2)
+        model.setPlaying(true)
+        let t0 = CACurrentMediaTime()
+        var positions: [Double] = []
+        while CACurrentMediaTime() - t0 < 2 {
+            RunLoop.main.run(until: Date() + 0.02)
+            _ = model.advance(to: CACurrentMediaTime())
+            var s = SFPlayState()
+            sf_play_state(model.app, &s)
+            positions.append(s.pos)
+        }
+        let last = try XCTUnwrap(positions.last)
+        XCTAssertGreaterThan(last, 1.5, "started late or not at all")
+        XCTAssertLessThan(last, 2.05)
+        XCTAssertEqual(positions, positions.sorted(), "never moves backwards")
+        model.deactivate()
+        XCTAssertFalse(model.play.playing)
+    }
+
+    func testFileTypesBelongToTheApp() {
+        XCTAssertEqual(UTType(filenameExtension: "mxl")?.identifier, "com.recordare.musicxml")
+        XCTAssertEqual(UTType(filenameExtension: "mid"), .midi)
+        let types = (Bundle.main.infoDictionary?["CFBundleDocumentTypes"] as? [[String: Any]])?
+            .flatMap { $0["LSItemContentTypes"] as? [String] ?? [] } ?? []
+        for e in ["mid", "midi", "musicxml", "xml", "mxl"] {
+            XCTAssertTrue(types.contains(UTType(filenameExtension: e)?.identifier ?? "-"), e)
+        }
+    }
+
+    /// Split View and phones. Only checks that nothing crashes: the pictures are for looking at.
+    func testNarrowWindows() throws {
+        for (name, size) in [("split", CGSize(width: 320, height: 1100)), ("half", CGSize(width: 590, height: 800)),
+                             ("phone", CGSize(width: 667, height: 375))] {
+            for screen in ["library", "play", "free"] {
+                switch screen {
+                case "play": model.open(4)
+                case "free": model.openFree()
+                default: model.close()
+                }
+                let host = UIHostingController(rootView: RootView(model: model))
+                let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+                let w = UIWindow(windowScene: scene)
+                w.frame = CGRect(origin: .zero, size: size)
+                w.overrideUserInterfaceStyle = .dark
+                w.rootViewController = host
+                w.isHidden = false
+                RunLoop.main.run(until: Date() + 0.15)
+                guard let dir = ProcessInfo.processInfo.environment["RENDER_OUT"] else { continue }
+                let image = UIGraphicsImageRenderer(bounds: w.bounds).image { _ in
+                    w.drawHierarchy(in: w.bounds, afterScreenUpdates: true)
+                }
+                try image.pngData()!.write(to: URL(fileURLWithPath: dir).appendingPathComponent("narrow-\(name)-\(screen).png"))
+            }
+        }
+        model.close()
+    }
+}

@@ -1,0 +1,5 @@
+node_modules
+dist
+core/target
+src/engine/staveflow.wasm
+test/out

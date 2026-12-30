@@ -1,0 +1,285 @@
+//! 读谱演奏的状态，行为与终端版 src/app.rs 一致；多了触摸拖动和输出延迟的处理。
+
+use crate::clock::Clock;
+use crate::ffi::{SFBlock, SFPrim};
+use staveflow::{
+    audio::{self, Cmd},
+    engrave::Engraving,
+    keys::{self, Keyboard},
+    score::{Score, TimeMap},
+};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::mpsc::Sender;
+
+/// 界面到音频引擎的一端。
+#[derive(Clone)]
+pub struct Link {
+    pub tx: Sender<Cmd>,
+    pub clock: Arc<Clock>,
+}
+
+impl Link {
+    pub fn send(&self, c: Cmd) {
+        let _ = self.tx.send(c);
+    }
+}
+
+/// 整个键盘按 312 列排：每个白键 6 列、黑键 4 列，与终端版的比例一致。
+pub fn keyboard() -> Keyboard {
+    Keyboard::fit(crate::ffi::UNITS, 21, 108)
+}
+
+pub struct Player {
+    pub score: Rc<Score>,
+    pub tm: TimeMap,
+    pub eng: Engraving,
+    pub prims: Vec<SFPrim>,
+    pub max_width: f32,
+    pub blocks: Vec<SFBlock>,
+    pub whites: usize,
+    pub max_seconds: f32,
+    secs: Vec<(f64, f64)>,
+    pub bars: Vec<f64>,
+    pub end: f64,
+    pub range: (u8, u8),
+    pub pos: f64,
+    pub playing: bool,
+    pub speed: f64,
+    pub window: f64,
+    pub mute: [bool; 2],
+    pub loop_a: Option<f64>,
+    pub looped: Option<(f64, f64)>,
+    /// 最近一条走带命令；它出声之前画面停在 pos
+    serial: u64,
+    /// 拖动中；值为拖动前是否在播放
+    scrub: Option<bool>,
+    last: f64,
+    link: Link,
+}
+
+impl Player {
+    pub fn new(score: Rc<Score>, link: Link, metronome: bool) -> Player {
+        let tm = TimeMap::new(&score.tempos);
+        let (ev, end) = audio::events(&score, &tm);
+        let secs: Vec<(f64, f64)> = score
+            .play
+            .iter()
+            .map(|n| (tm.sec(n.start as f64), tm.sec(n.end as f64)))
+            .collect();
+        let mut bars: Vec<f64> = score
+            .measures
+            .iter()
+            .map(|m| tm.sec(m.start as f64))
+            .collect();
+        bars.push(end);
+        let eng = Engraving::new(&score);
+        let prims: Vec<SFPrim> = eng.prims().iter().map(SFPrim::from).collect();
+        let (blocks, whites) = blocks(&score, &secs);
+        link.send(Cmd::Load(ev, end));
+        link.send(Cmd::Speed(1.0));
+        link.send(Cmd::Metronome(metronome));
+        Player {
+            serial: link.clock.mark(),
+            max_width: prims.iter().map(|p| p.x1 - p.x0).fold(0.0, f32::max),
+            max_seconds: blocks.iter().map(|b| b.end - b.start).fold(0.0, f32::max),
+            range: (
+                score.play.iter().map(|n| n.midi).min().unwrap_or(48),
+                score.play.iter().map(|n| n.midi).max().unwrap_or(72),
+            ),
+            prims,
+            blocks,
+            whites,
+            eng,
+            tm,
+            secs,
+            bars,
+            end,
+            pos: 0.0,
+            playing: false,
+            speed: 1.0,
+            window: 3.0,
+            mute: [false; 2],
+            loop_a: None,
+            looped: None,
+            scrub: None,
+            last: 0.0,
+            score,
+            link,
+        }
+    }
+
+    pub fn measure(&self) -> usize {
+        self.score.measure_at(self.tm.tick(self.pos + 1e-6) as i64)
+    }
+
+    fn transport(&mut self, c: impl IntoIterator<Item = Cmd>) {
+        c.into_iter().for_each(|c| self.link.send(c));
+        self.serial = self.link.clock.mark();
+    }
+
+    pub fn play(&mut self, on: bool) {
+        if on == self.playing {
+            return;
+        }
+        self.playing = on;
+        if on {
+            if self.pos >= self.end - 0.01 {
+                self.pos = 0.0;
+            }
+            self.transport([Cmd::Seek(self.pos), Cmd::Play(true)]);
+        } else {
+            // 引擎已经超前了一个输出延迟，退回到耳朵听到的位置
+            self.transport([Cmd::Play(false), Cmd::Seek(self.pos)]);
+        }
+    }
+
+    pub fn seek(&mut self, t: f64) {
+        self.pos = if t.is_finite() {
+            t.clamp(0.0, self.end)
+        } else {
+            0.0
+        };
+        if self.scrub.is_none() {
+            self.transport([Cmd::Seek(self.pos)]);
+        }
+    }
+
+    pub fn seek_measure(&mut self, m: i64) {
+        let last = self.bars.len() as i64 - 2;
+        if last >= 0 {
+            self.seek(self.bars[m.clamp(0, last) as usize]);
+        }
+    }
+
+    pub fn step(&mut self, d: i32) {
+        let m = self.measure();
+        // 刚过小节线时再按一次，退到上一小节
+        if d == -1 && self.pos - self.bars[m] >= 0.35 * self.speed {
+            return self.seek(self.bars[m]);
+        }
+        self.seek_measure(m as i64 + i64::from(d));
+    }
+
+    pub fn scrub_begin(&mut self) {
+        if self.scrub.is_none() {
+            let was = self.playing;
+            self.play(false);
+            self.scrub = Some(was);
+        }
+    }
+
+    pub fn scrub_end(&mut self) {
+        if let Some(was) = self.scrub.take() {
+            self.seek(self.pos);
+            if was && self.pos < self.end - 0.01 {
+                self.play(true);
+            }
+        }
+    }
+
+    pub fn set_speed(&mut self, s: f64) {
+        self.speed = ((s * 100.0).round() / 100.0).clamp(0.2, 2.0);
+        self.link.send(Cmd::Speed(self.speed));
+    }
+
+    pub fn set_mute(&mut self, h: usize, m: bool) {
+        self.mute[h] = m;
+        self.link.send(Cmd::Mute(h as u8, m));
+    }
+
+    /// 第一次定起点，第二次定终点，第三次取消；都对齐到小节。
+    pub fn toggle_loop(&mut self) {
+        let m = self.measure();
+        if self.looped.is_some() {
+            self.looped = None;
+            self.link.send(Cmd::Loop(None));
+        } else if let Some(a) = self.loop_a.take() {
+            self.looped = Some((a.min(self.bars[m]), self.bars[m + 1].max(a)));
+            self.link.send(Cmd::Loop(self.looped));
+        } else {
+            self.loop_a = Some(self.bars[m]);
+        }
+    }
+
+    /// 推进到时刻 host 应该看到的位置。
+    pub fn update(&mut self, host: f64, latency: f64) {
+        let dt = (host - self.last).clamp(0.0, 0.1);
+        self.last = host;
+        if !self.playing {
+            return;
+        }
+        let Some((real, playing, _)) = self
+            .link
+            .clock
+            .at(host - latency)
+            .filter(|c| c.2 >= self.serial)
+        else {
+            return; // 命令还没出声
+        };
+        if !playing && real >= self.end - 0.05 {
+            self.playing = false;
+            self.pos = self.end;
+            return;
+        }
+        // 按帧匀速推进，再向音频位置缓慢对齐，避免时间戳的抖动传到画面上
+        self.pos += dt * self.speed;
+        let err = real - self.pos;
+        self.pos = if err.abs() > 0.05 {
+            real
+        } else {
+            self.pos + err * 0.1
+        };
+    }
+
+    /// 正在发声的键：1 右手，2 左手。
+    pub fn sounding(&self, out: &mut [u8; 128]) {
+        if !self.playing && self.pos <= 0.0 {
+            return;
+        }
+        for (n, s) in self.score.play.iter().zip(&self.secs) {
+            let h = n.hand as usize & 1;
+            if s.0 <= self.pos && self.pos < s.1 - 0.02 && !self.mute[h] {
+                out[n.midi as usize & 127] = h as u8 + 1;
+            }
+        }
+    }
+}
+
+fn blocks(sc: &Score, secs: &[(f64, f64)]) -> (Vec<SFBlock>, usize) {
+    let kb = keyboard();
+    let mut v = vec![];
+    // 从后往前扫，顺便记下同一个键的下一个音何时开始
+    let mut next = [f64::INFINITY; 128];
+    for (n, &(a, b)) in sc.play.iter().zip(secs).rev() {
+        let room = std::mem::replace(&mut next[n.midi as usize & 127], a);
+        if let Some(mut k) = SFBlock::key(&kb, n.midi) {
+            (k.start, k.end, k.room) = (a as f32, b as f32, room as f32);
+            k.left_hand = u32::from(n.hand & 1);
+            v.push(k);
+        }
+    }
+    v.sort_by(|a, b| {
+        a.black
+            .cmp(&b.black)
+            .then(a.start.total_cmp(&b.start))
+            .then(a.midi.cmp(&b.midi))
+    });
+    let whites = v.partition_point(|b| b.black == 0);
+    (v, whites)
+}
+
+impl SFBlock {
+    pub fn key(kb: &Keyboard, midi: u8) -> Option<SFBlock> {
+        kb.span(midi).map(|(x, w)| SFBlock {
+            x: x as f32,
+            width: w as f32,
+            start: 0.0,
+            end: 0.0,
+            room: f32::INFINITY,
+            left_hand: 0,
+            black: u32::from(keys::is_black(midi)),
+            midi: u32::from(midi),
+        })
+    }
+}

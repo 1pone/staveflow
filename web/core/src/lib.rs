@@ -1,0 +1,538 @@
+//! 浏览器用的一层薄接口。画面、走带、时钟都直接用 iPad 版的 `sf_*` 函数（ios/core），这里只补
+//! 浏览器特有的几件事：从内存导入文件；把命令和时钟在两个 wasm 实例之间搬运；把结构体摊平成
+//! f64 数组，让 TypeScript 不必知道内存布局。
+//!
+//! 同一个 .wasm 装载两次：主线程用 `web_*` 和 `sf_*`，AudioWorklet 只用 `audio_*`。
+//! 返回的指针都指向实例自己的内存，到下一次同类调用为止有效。
+#![allow(clippy::missing_safety_doc)]
+
+pub mod packet;
+
+use anyhow::Result;
+use staveflow::{
+    audio::{Cmd, Engine, Shared, parse_soundfont},
+    lang::tr,
+    library::{Library, Store, item, load_bytes},
+    t,
+};
+use staveflow_core::*;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::ptr::{null, null_mut};
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
+
+// ---------- 内存 ----------
+
+/// 给 JavaScript 传入数据用；交给 web_* 函数后由它们释放。
+#[unsafe(no_mangle)]
+pub extern "C" fn web_alloc(n: usize) -> *mut u8 {
+    Box::into_raw(vec![0u8; n].into_boxed_slice()).cast()
+}
+
+unsafe fn take(p: *mut u8, n: usize) -> Box<[u8]> {
+    unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(p, n)) }
+}
+
+unsafe fn take_name(p: *mut u8, n: usize) -> PathBuf {
+    PathBuf::from(String::from_utf8_lossy(&unsafe { take(p, n) }).into_owned())
+}
+
+// ---------- 主线程 ----------
+
+/// 导入的文件留一份在内存，用来认出重复的；长期保存由网页放进 IndexedDB。
+#[derive(Default)]
+struct Kept(HashMap<PathBuf, Vec<u8>>);
+
+impl Store for Kept {
+    fn read(&self, p: &Path) -> Option<Vec<u8>> {
+        self.0.get(p).cloned()
+    }
+    fn write(&mut self, p: &Path, b: &[u8]) -> Result<()> {
+        self.0.insert(p.into(), b.into());
+        Ok(())
+    }
+    fn delete(&mut self, p: &Path) -> Result<()> {
+        self.0.remove(p);
+        Ok(())
+    }
+}
+
+pub struct Web {
+    app: SFApp,
+    ends: Ends,
+    kept: Kept,
+    text: String,
+    out: Vec<u8>,
+    nums: [f64; 16],
+}
+
+impl Web {
+    fn say(&mut self, s: impl Into<String>) {
+        self.text = s.into();
+    }
+
+    fn nums<const N: usize>(&mut self, v: [f64; N]) -> *const f64 {
+        self.nums[..N].copy_from_slice(&v);
+        self.nums.as_ptr()
+    }
+}
+
+fn flag(b: bool) -> f64 {
+    f64::from(u8::from(b))
+}
+
+/// 失败时返回空指针（内置乐曲损坏，正常不会发生）。
+#[unsafe(no_mangle)]
+pub extern "C" fn web_new() -> *mut Web {
+    // 没有这个目录，所以只有内置乐曲
+    let Ok(lib) = Library::open(Some("/".into())) else {
+        return null_mut();
+    };
+    let lib = Library {
+        dir: PathBuf::new(),
+        ..lib
+    };
+    let (app, ends) = SFApp::new(lib);
+    Box::into_raw(Box::new(Web {
+        app,
+        ends,
+        kept: Kept::default(),
+        text: String::new(),
+        out: vec![],
+        nums: [0.0; 16],
+    }))
+}
+
+/// sf_* 函数要的句柄。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn web_app(w: *mut Web) -> *mut SFApp {
+    unsafe { &raw mut (*w).app }
+}
+
+/// 上一次调用留下的文字（UTF-8）：错误信息、曲目信息或文件名。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn web_text(w: &Web) -> *const u8 {
+    w.text.as_ptr()
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn web_text_len(w: &Web) -> usize {
+    w.text.len()
+}
+
+/// 启动时放回以前导入的文件。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn web_restore(
+    w: &mut Web,
+    name: *mut u8,
+    name_len: usize,
+    data: *mut u8,
+    len: usize,
+) -> bool {
+    let (name, data) = unsafe { (take_name(name, name_len), take(data, len)) };
+    let Ok(score) = load_bytes(&name, &data) else {
+        return false;
+    };
+    w.kept.0.insert(name.clone(), data.into());
+    w.app
+        .edit_library(|l| l.items.push(item(score, Some(name))));
+    true
+}
+
+/// 返回条目下标，-1 表示失败。新导入的加上 2^30。web_text 是存放用的文件名或错误信息。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn web_import(
+    w: &mut Web,
+    name: *mut u8,
+    name_len: usize,
+    data: *mut u8,
+    len: usize,
+) -> i32 {
+    let (name, data) = unsafe { (take_name(name, name_len), take(data, len)) };
+    let r = load_bytes(&name, &data).and_then(|score| {
+        w.app
+            .edit_library(|l| l.add(&name, &data, score, &mut w.kept))
+    });
+    match r {
+        Ok((i, new)) => {
+            let p = w.app.library().items[i].path.as_ref();
+            w.say(p.map_or("".into(), |p| p.to_string_lossy().into_owned()));
+            i as i32 + if new { 1 << 30 } else { 0 }
+        }
+        Err(e) => {
+            w.say(format!("{e:#}"));
+            -1
+        }
+    }
+}
+
+/// 成功后 web_text 是要从 IndexedDB 删掉的文件名。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn web_remove(w: &mut Web, i: usize) -> bool {
+    let name = w.app.library().items.get(i).and_then(|i| i.path.clone());
+    match w.app.edit_library(|l| l.remove_from(i, &mut w.kept)) {
+        Ok(()) => {
+            w.say(name.unwrap_or_default().to_string_lossy());
+            true
+        }
+        Err(e) => {
+            w.say(format!("{e:#}"));
+            false
+        }
+    }
+}
+
+/// [难度, 是否导入, 秒数]；web_text 是「标题 NUL 作曲」。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn web_item(w: &mut Web, i: usize) -> *const f64 {
+    let Some(it) = w.app.library().items.get(i) else {
+        return null();
+    };
+    let v = [
+        it.level.unwrap_or(0).into(),
+        flag(it.path.is_some()),
+        it.secs,
+    ];
+    let s = format!("{}\0{}", it.title, it.composer);
+    w.say(s);
+    w.nums(v)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn web_play_state(w: &mut Web) -> *const f64 {
+    let mut s = std::mem::MaybeUninit::uninit();
+    if !unsafe { sf_play_state(&w.app, s.as_mut_ptr()) } {
+        return null();
+    }
+    let s = unsafe { s.assume_init() };
+    w.nums([
+        s.pos,
+        s.end,
+        s.tick,
+        s.scroll_x.into(),
+        s.measure.into(),
+        s.measure_count.into(),
+        s.bpm,
+        s.speed,
+        s.window,
+        s.loop_start,
+        s.loop_end,
+        s.loop_.into(),
+        flag(s.playing),
+        flag(s.metronome),
+        flag(s.mute_right),
+        flag(s.mute_left),
+    ])
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn web_free_state(w: &mut Web) -> *const f64 {
+    let mut s = std::mem::MaybeUninit::uninit();
+    if !unsafe { sf_free_state(&w.app, s.as_mut_ptr()) } {
+        return null();
+    }
+    let s = unsafe { s.assume_init() };
+    w.nums([
+        s.base.into(),
+        s.bpm,
+        flag(s.metronome),
+        flag(s.sustain),
+        s.note_count as f64,
+    ])
+}
+
+/// [图元指针, 数量, 最宽, 下谱表 y, 上界, 下界, 音块指针, 数量, 白键数, 最长, 小节指针, 数量, 最低键, 最高键]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn web_geometry(w: &mut Web) -> *const f64 {
+    let mut g = std::mem::MaybeUninit::uninit();
+    if !unsafe { sf_geometry(&w.app, g.as_mut_ptr()) } {
+        return null();
+    }
+    let g = unsafe { g.assume_init() };
+    w.nums([
+        g.prims as usize as f64,
+        g.prim_count as f64,
+        g.max_width.into(),
+        g.bass_y.into(),
+        g.top.into(),
+        g.bottom.into(),
+        g.blocks as usize as f64,
+        g.block_count as f64,
+        g.white_count as f64,
+        g.max_seconds.into(),
+        g.bars as usize as f64,
+        g.bar_count as f64,
+        g.low_key.into(),
+        g.high_key.into(),
+    ])
+}
+
+/// [图元指针, 数量, 音块指针, 数量, 下谱表 y, 上界, 下界]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn web_live_geometry(
+    w: &mut Web,
+    host: f64,
+    staff_seconds: f64,
+    fall_seconds: f64,
+) -> *const f64 {
+    let mut g = std::mem::MaybeUninit::uninit();
+    if !unsafe {
+        sf_live_geometry(
+            &mut w.app,
+            host,
+            staff_seconds,
+            fall_seconds,
+            g.as_mut_ptr(),
+        )
+    } {
+        return null();
+    }
+    let g = unsafe { g.assume_init() };
+    w.nums([
+        g.prims as usize as f64,
+        g.prim_count as f64,
+        g.blocks as usize as f64,
+        g.block_count as f64,
+        g.bass_y.into(),
+        g.top.into(),
+        g.bottom.into(),
+    ])
+}
+
+/// [图元指针, 数量, 宽度]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn web_header(w: &mut Web, measure: u32) -> *const f64 {
+    let (mut n, mut width) = (0, 0.0);
+    let p = unsafe { sf_header(&mut w.app, measure, &mut n, &mut width) };
+    w.nums([p as usize as f64, n as f64, width.into()])
+}
+
+/// 128 个键的颜色，见 sf_keys。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn web_keys(w: &mut Web) -> *const u8 {
+    w.out.clear();
+    w.out.resize(128, 0);
+    unsafe { sf_keys(&w.app, w.out.as_mut_ptr()) };
+    w.out.as_ptr()
+}
+
+/// [左端, 宽, 是否黑键]，单位是整个键盘的 1/312。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn web_key_span(w: &mut Web, midi: u8) -> *const f64 {
+    let (mut x, mut width, mut black) = (0.0, 0.0, false);
+    if !unsafe { sf_key_span(midi, &mut x, &mut width, &mut black) } {
+        return null();
+    }
+    w.nums([x.into(), width.into(), flag(black)])
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn web_midi(w: &mut Web, a: u8, b: u8, c: u8) {
+    unsafe { sf_midi_message(&w.ends.midi, [a, b, c].as_ptr(), 3) }
+}
+
+/// 把还没送出的命令打包，返回长度；没有命令时为 0。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn web_commands(w: &mut Web) -> usize {
+    let first = w.ends.commands.try_recv();
+    w.out.clear();
+    if let Ok(c) = first {
+        let all = std::iter::once(c).chain(w.ends.commands.try_iter());
+        packet::encode(w.ends.clock.sent(), all, &mut w.out);
+    }
+    w.out.len()
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn web_commands_data(w: &Web) -> *const u8 {
+    w.out.as_ptr()
+}
+
+/// 音频引擎报告的一小段：何时出声、对应乐曲哪一段。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn web_heard(
+    w: &mut Web,
+    host: f64,
+    dur: f64,
+    from: f64,
+    to: f64,
+    playing: bool,
+    serial: f64,
+) {
+    w.ends.clock.push(Rec {
+        host,
+        dur,
+        from,
+        to,
+        playing,
+        serial: serial as u64,
+    });
+}
+
+static GLYPHS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/glyphs.bin"));
+
+/// 音乐字形的轮廓，格式见 build.rs。
+#[unsafe(no_mangle)]
+pub extern "C" fn web_glyphs() -> *const u8 {
+    GLYPHS.as_ptr()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn web_glyphs_len() -> usize {
+    GLYPHS.len()
+}
+
+// ---------- AudioWorklet ----------
+
+/// 一次最多生成的采样数；浏览器目前固定用 128。
+const FRAMES: usize = 1024;
+/// 攒够这么长才报告一次位置，约每秒一百次。
+const REPORT: f64 = 0.01;
+
+pub struct Speaker {
+    render: Option<SFRender>,
+    clock: Arc<Clock>,
+    tx: Sender<Cmd>,
+    rx: Option<Receiver<Cmd>>,
+    sr: u32,
+    left: [f32; FRAMES],
+    right: [f32; FRAMES],
+    /// 还没报告的一段
+    span: Option<Rec>,
+    report: [f64; 6],
+    text: String,
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn audio_new(sample_rate: u32) -> *mut Speaker {
+    let (tx, rx) = channel();
+    Box::into_raw(Box::new(Speaker {
+        render: None,
+        clock: Arc::default(),
+        tx,
+        rx: Some(rx),
+        sr: sample_rate,
+        left: [0.0; FRAMES],
+        right: [0.0; FRAMES],
+        span: None,
+        report: [0.0; 6],
+        text: String::new(),
+    }))
+}
+
+/// 音色库到了：此前收到的命令都还排着队。失败时返回 false，原因在 audio_text。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn audio_soundfont(s: &mut Speaker, data: *mut u8, len: usize) -> bool {
+    let data = unsafe { take(data, len) };
+    let mut make = || -> Result<SFRender> {
+        let font = parse_soundfont(&data)?;
+        // 先试建一次，采样率不受支持时不至于把命令通道弄丢
+        let shared = Arc::<Shared>::default();
+        Engine::new(&font, s.sr, channel().1, shared.clone())?;
+        let rx =
+            s.rx.take()
+                .ok_or_else(|| anyhow::anyhow!(tr("Already loaded", "已经载入过")))?;
+        let e = Engine::new(&font, s.sr, rx, shared.clone())?;
+        Ok(SFRender::new(e, shared, s.clock.clone(), s.sr))
+    };
+    match make() {
+        Ok(r) => {
+            s.render = Some(r);
+            true
+        }
+        Err(e) => {
+            s.text = t!(
+                "Cannot use the piano sound: {e:#}",
+                "无法使用钢琴音色：{e:#}"
+            );
+            false
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn audio_text(s: &Speaker) -> *const u8 {
+    s.text.as_ptr()
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn audio_text_len(s: &Speaker) -> usize {
+    s.text.len()
+}
+
+/// 收下 web_commands 打的一包命令。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn audio_commands(s: &mut Speaker, data: *mut u8, len: usize) {
+    let data = unsafe { take(data, len) };
+    let done = packet::decode(&data, |c| {
+        let _ = s.tx.send(c);
+    });
+    if let Some(serial) = done {
+        s.clock.set_sent(serial);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn audio_left(s: &Speaker) -> *const f32 {
+    s.left.as_ptr()
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn audio_right(s: &Speaker) -> *const f32 {
+    s.right.as_ptr()
+}
+
+/// 生成一段声音。有新的位置要报告时返回指向
+/// [出声时刻, 长度, 起点, 终点, 是否播放, 序号] 的指针，否则为空。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn audio_render(s: &mut Speaker, host: f64, frames: u32) -> *const f64 {
+    let n = frames.min(FRAMES as u32);
+    let Some(r) = &mut s.render else {
+        return null();
+    };
+    unsafe { sf_render(r, host, s.left.as_mut_ptr(), s.right.as_mut_ptr(), n) };
+    let Some(now) = s.clock.last() else {
+        return null();
+    };
+    let whole = match s.span.take() {
+        None => now,
+        Some(a) if joins(&a, &now) => Rec {
+            dur: a.dur + now.dur,
+            to: now.to,
+            ..a
+        },
+        Some(a) => {
+            s.span = Some(now);
+            return s.say(a);
+        }
+    };
+    if whole.dur >= REPORT {
+        return s.say(whole);
+    }
+    s.span = Some(whole);
+    null()
+}
+
+/// 两段首尾相接、匀速，可以并成一段。
+fn joins(a: &Rec, b: &Rec) -> bool {
+    (a.playing, a.serial) == (b.playing, b.serial)
+        && (a.to - b.from).abs() < 1e-9
+        && (a.host + a.dur - b.host).abs() < 1e-3
+        && b.to >= b.from
+        && ((a.to - a.from) * b.dur - (b.to - b.from) * a.dur).abs() < 1e-9
+}
+
+impl Speaker {
+    fn say(&mut self, r: Rec) -> *const f64 {
+        self.report = [
+            r.host,
+            r.dur,
+            r.from,
+            r.to,
+            flag(r.playing),
+            r.serial as f64,
+        ];
+        self.report.as_ptr()
+    }
+}

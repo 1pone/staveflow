@@ -1,0 +1,254 @@
+// The Rust engine of the main thread: library, score, playback state and geometry. Thin
+// wrappers around the C interface in web/core/src/lib.rs and ios/core.
+
+type Fn = (...args: number[]) => number
+
+/** Everything `web_play_state` returns, in its order. */
+export interface PlayState {
+  pos: number
+  end: number
+  tick: number
+  scrollX: number
+  measure: number
+  measures: number
+  bpm: number
+  speed: number
+  window: number
+  loopStart: number
+  loopEnd: number
+  loop: number
+  playing: boolean
+  metronome: boolean
+  muteRight: boolean
+  muteLeft: boolean
+}
+
+export interface FreeState {
+  base: number
+  bpm: number
+  metronome: boolean
+  sustain: boolean
+  notes: number
+}
+
+/** SFPrim: 48 bytes, SFBlock: 32 bytes; see ios/core/include/staveflow_core.h. */
+export const PRIM = 48
+export const BLOCK = 32
+
+export interface Geometry {
+  /** Copies, valid for good. */
+  prims: Uint8Array<ArrayBuffer>
+  blocks: Uint8Array<ArrayBuffer>
+  bars: Float64Array
+  maxWidth: number
+  bassY: number
+  top: number
+  bottom: number
+  whites: number
+  maxSeconds: number
+  lowKey: number
+  highKey: number
+}
+
+export interface LiveGeometry {
+  prims: Uint8Array<ArrayBuffer>
+  blocks: Uint8Array<ArrayBuffer>
+  bassY: number
+  top: number
+  bottom: number
+}
+
+export interface Item {
+  title: string
+  composer: string
+  level: number
+  imported: boolean
+  seconds: number
+}
+
+const text = new TextDecoder()
+const utf8 = new TextEncoder()
+
+export class Core {
+  private memory: WebAssembly.Memory
+  private f: Record<string, Fn>
+  private web: number
+  private app: number
+
+  private constructor(instance: WebAssembly.Instance) {
+    this.memory = instance.exports.memory as WebAssembly.Memory
+    this.f = instance.exports as unknown as Record<string, Fn>
+    this.web = this.f.web_new()
+    if (!this.web) throw new Error('The built-in pieces are damaged')
+    this.app = this.f.web_app(this.web)
+  }
+
+  static async load(bytes: BufferSource): Promise<Core> {
+    return new Core((await WebAssembly.instantiate(bytes, {})).instance)
+  }
+
+  // ---- Memory ----
+
+  private give(b: Uint8Array): [number, number] {
+    const p = this.f.web_alloc(b.length)
+    new Uint8Array(this.memory.buffer, p, b.length).set(b)
+    return [p, b.length]
+  }
+
+  private nums(p: number, n: number): Float64Array | null {
+    return p ? new Float64Array(this.memory.buffer, p, n) : null
+  }
+
+  private copy(p: number, n: number): Uint8Array<ArrayBuffer> {
+    return new Uint8Array(this.memory.buffer as ArrayBuffer, p, n).slice()
+  }
+
+  private text(): string {
+    return text.decode(this.copy(this.f.web_text(this.web), this.f.web_text_len(this.web)))
+  }
+
+  // ---- Library ----
+
+  setLanguage(chinese: boolean) {
+    this.f.sf_language_set(+chinese)
+  }
+
+  items(): Item[] {
+    return Array.from({ length: this.f.sf_library_count(this.app) }, (_, i) => {
+      const [level, imported, seconds] = this.nums(this.f.web_item(this.web, i), 3)!
+      const [title, composer] = this.text().split('\0')
+      return { title, composer, level, imported: !!imported, seconds }
+    })
+  }
+
+  /** Puts back a file that was imported earlier; false if it cannot be read any more. */
+  restore(name: string, data: Uint8Array): boolean {
+    return !!this.f.web_restore(this.web, ...this.give(utf8.encode(name)), ...this.give(data))
+  }
+
+  /** `name` is the one to store the file under. Throws a message for the user. */
+  import(name: string, data: Uint8Array): { index: number; isNew: boolean; name: string } {
+    const r = this.f.web_import(this.web, ...this.give(utf8.encode(name)), ...this.give(data))
+    if (r < 0) throw new Error(this.text())
+    return { index: r & ~(1 << 30), isNew: !!(r & (1 << 30)), name: this.text() }
+  }
+
+  /** Returns the name the file was stored under. Throws a message for the user. */
+  remove(index: number): string {
+    if (!this.f.web_remove(this.web, index)) throw new Error(this.text())
+    return this.text()
+  }
+
+  // ---- Screens ----
+
+  open(i: number) { return !!this.f.sf_open(this.app, i) }
+  openFree() { this.f.sf_open_free_play(this.app) }
+  close() { this.f.sf_close(this.app) }
+  update(host: number, latency: number) { this.f.sf_update(this.app, host, latency) }
+  busy() { return !!this.f.sf_busy(this.app) }
+
+  /** Colours of the 128 keys; valid until the next call. */
+  keys(): Uint8Array {
+    return new Uint8Array(this.memory.buffer, this.f.web_keys(this.web), 128)
+  }
+
+  playState(): PlayState | null {
+    const v = this.nums(this.f.web_play_state(this.web), 16)
+    return v && {
+      pos: v[0], end: v[1], tick: v[2], scrollX: v[3], measure: v[4], measures: v[5], bpm: v[6], speed: v[7],
+      window: v[8], loopStart: v[9], loopEnd: v[10], loop: v[11],
+      playing: !!v[12], metronome: !!v[13], muteRight: !!v[14], muteLeft: !!v[15],
+    }
+  }
+
+  freeState(): FreeState | null {
+    const v = this.nums(this.f.web_free_state(this.web), 5)
+    return v && { base: v[0], bpm: v[1], metronome: !!v[2], sustain: !!v[3], notes: v[4] }
+  }
+
+  geometry(): Geometry | null {
+    const v = this.nums(this.f.web_geometry(this.web), 14)
+    return v && {
+      prims: this.copy(v[0], v[1] * PRIM), maxWidth: v[2], bassY: v[3], top: v[4], bottom: v[5],
+      blocks: this.copy(v[6], v[7] * BLOCK), whites: v[8], maxSeconds: v[9],
+      bars: new Float64Array(this.memory.buffer, v[10], v[11]).slice(), lowKey: v[12], highKey: v[13],
+    }
+  }
+
+  liveGeometry(host: number, staffSeconds: number, fallSeconds: number): LiveGeometry | null {
+    const v = this.nums(this.f.web_live_geometry(this.web, host, staffSeconds, fallSeconds), 7)
+    return v && {
+      prims: this.copy(v[0], v[1] * PRIM), blocks: this.copy(v[2], v[3] * BLOCK),
+      bassY: v[4], top: v[5], bottom: v[6],
+    }
+  }
+
+  /** Clefs, key and time signature that stay at the left. */
+  header(measure: number): { prims: Uint8Array<ArrayBuffer>; width: number } {
+    const [p, n, width] = this.nums(this.f.web_header(this.web, measure), 3)!
+    return { prims: this.copy(p, n * PRIM), width }
+  }
+
+  // ---- Playback ----
+
+  play(on: boolean) { this.f.sf_play(this.app, +on) }
+  seek(s: number) { this.f.sf_seek(this.app, s) }
+  seekMeasure(m: number) {
+    (this.f.sf_seek_measure as unknown as (a: number, m: bigint) => void)(this.app, BigInt(m))
+  }
+  stepMeasure(d: number) { this.f.sf_step_measure(this.app, d) }
+  scrubBegin() { this.f.sf_scrub_begin(this.app) }
+  scrubTo(s: number) { this.f.sf_scrub_to(this.app, s) }
+  scrubToX(x: number) { this.f.sf_scrub_to_x(this.app, x) }
+  scrubEnd() { this.f.sf_scrub_end(this.app) }
+  setSpeed(s: number) { this.f.sf_set_speed(this.app, s) }
+  setWindow(s: number) { this.f.sf_set_window(this.app, s) }
+  setMute(left: boolean, mute: boolean) { this.f.sf_set_mute(this.app, +left, +mute) }
+  toggleLoop() { this.f.sf_toggle_loop(this.app) }
+  setMetronome(on: boolean) { this.f.sf_set_metronome(this.app, +on) }
+  setVolume(percent: number) { this.f.sf_set_volume(this.app, percent) }
+  volume() { return this.f.sf_volume(this.app) }
+
+  // ---- Playing by hand ----
+
+  press(midi: number, velocity: number, host: number) { this.f.sf_press(this.app, midi, velocity, host) }
+  release(midi: number, host: number) { this.f.sf_release(this.app, midi, host) }
+  releaseAll(host: number) { this.f.sf_release_all(this.app, host) }
+  midi(a: number, b: number, c: number) { this.f.web_midi(this.web, a, b, c) }
+  octave(d: number) { this.f.sf_free_octave(this.app, d) }
+  setSustain(on: boolean) { this.f.sf_free_sustain(this.app, +on) }
+  setFreeMetronome(on: boolean, bpm: number) { this.f.sf_free_metronome(this.app, +on, bpm) }
+  clearNotes() { this.f.sf_free_clear(this.app) }
+
+  /** Semitones above the lowest C for a key of the computer keyboard, or -1. */
+  typingOffset(ch: string) { return this.f.sf_typing_offset(ch.charCodeAt(0)) }
+  typingLabel(offset: number): string | null {
+    const c = this.f.sf_typing_label(offset)
+    return c ? String.fromCharCode(c) : null
+  }
+
+  // ---- Static data ----
+
+  keySpan(midi: number): { x: number; width: number; black: boolean } {
+    const [x, width, black] = this.nums(this.f.web_key_span(this.web, midi), 3)!
+    return { x, width, black: !!black }
+  }
+
+  /** Outlines of the music glyphs; the format is described in web/core/build.rs. */
+  glyphs(): DataView {
+    return new DataView(this.copy(this.f.web_glyphs(), this.f.web_glyphs_len()).buffer)
+  }
+
+  // ---- To and from the audio engine ----
+
+  /** Commands given since the last call, for the worklet. */
+  commands(): Uint8Array<ArrayBuffer> | null {
+    const n = this.f.web_commands(this.web)
+    return n ? this.copy(this.f.web_commands_data(this.web), n) : null
+  }
+
+  /** What the worklet reported: from when to when which part of the piece is audible. */
+  heard(host: number, r: Float64Array) {
+    this.f.web_heard(this.web, host, r[1], r[2], r[3], r[4], r[5])
+  }
+}
