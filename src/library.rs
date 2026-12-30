@@ -62,15 +62,47 @@ pub fn load_file(p: &Path) -> Result<(Vec<u8>, Score)> {
         bail!(tr("The file is larger than 32 MB", "文件超过 32MB"));
     }
     let b = std::fs::read(p)?;
-    let mut s = parse(&b)?;
+    let s = load_bytes(p, &b)?;
+    Ok((b, s))
+}
+
+/// 解析已在内存里的文件；没有标题时用文件名。
+pub fn load_bytes(name: &Path, b: &[u8]) -> Result<Score> {
+    if b.len() as u64 > MAX_FILE {
+        bail!(tr("The file is larger than 32 MB", "文件超过 32MB"));
+    }
+    let mut s = parse(b)?;
     if s.title.is_empty() {
-        s.title = p
+        s.title = name
             .file_stem()
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
     }
-    Ok((b, s))
+    Ok(s)
+}
+
+/// 曲库里的文件存放在哪里：命令行和 iPad 上是磁盘，浏览器里是内存（由网页另存）。
+pub trait Store {
+    /// 同名文件的内容；没有则为 None
+    fn read(&self, p: &Path) -> Option<Vec<u8>>;
+    fn write(&mut self, p: &Path, b: &[u8]) -> Result<()>;
+    fn delete(&mut self, p: &Path) -> Result<()>;
+}
+
+struct Disk;
+
+impl Store for Disk {
+    fn read(&self, p: &Path) -> Option<Vec<u8>> {
+        // 读不出来也算占用了名字
+        p.exists().then(|| std::fs::read(p).unwrap_or_default())
+    }
+    fn write(&mut self, p: &Path, b: &[u8]) -> Result<()> {
+        std::fs::write(p, b).with_context(|| t!("Cannot write {}", "无法写入 {}", p.display()))
+    }
+    fn delete(&mut self, p: &Path) -> Result<()> {
+        Ok(std::fs::remove_file(p)?)
+    }
 }
 
 pub fn item(score: Score, path: Option<PathBuf>) -> Item {
@@ -148,6 +180,17 @@ impl Library {
         let (bytes, score) = load_file(src)?;
         std::fs::create_dir_all(&self.dir)
             .with_context(|| t!("Cannot create {}", "无法创建 {}", self.dir.display()))?;
+        self.add(src, &bytes, score, &mut Disk)
+    }
+
+    /// 导入的后一半：给解析好的文件起名、存放并列入曲库。
+    pub fn add(
+        &mut self,
+        src: &Path,
+        bytes: &[u8],
+        score: Score,
+        store: &mut impl Store,
+    ) -> Result<(usize, bool)> {
         let stem = src
             .file_stem()
             .unwrap_or_default()
@@ -164,8 +207,8 @@ impl Library {
             } else {
                 format!("{stem}-{n}{ext}")
             });
-            if dst.exists() {
-                if std::fs::read(&dst).is_ok_and(|b| b == bytes)
+            if let Some(old) = store.read(&dst) {
+                if old == bytes
                     && let Some(i) = self
                         .items
                         .iter()
@@ -175,8 +218,7 @@ impl Library {
                 }
                 continue;
             }
-            std::fs::write(&dst, &bytes)
-                .with_context(|| t!("Cannot write {}", "无法写入 {}", dst.display()))?;
+            store.write(&dst, bytes)?;
             self.items.push(item(score, Some(dst)));
             break;
         }
@@ -185,10 +227,14 @@ impl Library {
 
     /// 只删曲库里的副本，不动用户原来的文件。
     pub fn remove(&mut self, i: usize) -> Result<()> {
+        self.remove_from(i, &mut Disk)
+    }
+
+    pub fn remove_from(&mut self, i: usize, store: &mut impl Store) -> Result<()> {
         let Some(p) = self.items.get(i).and_then(|i| i.path.clone()) else {
             bail!(tr("Built-in pieces cannot be deleted", "内置乐曲不能删除"))
         };
-        std::fs::remove_file(&p)?;
+        store.delete(&p)?;
         self.items.remove(i);
         Ok(())
     }

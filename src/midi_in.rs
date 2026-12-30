@@ -1,9 +1,12 @@
 //! MIDI 键盘输入，支持热插拔。音符直接送进音频引擎，再抄送一份给界面。
 
-use crate::audio::Cmd;
-use midir::{Ignore, MidiInput, MidiInputConnection};
-use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::Duration;
+#[cfg(feature = "terminal")]
+use {
+    crate::audio::Cmd,
+    midir::{Ignore, MidiInput, MidiInputConnection},
+    std::sync::mpsc::{Receiver, Sender, channel},
+    std::time::Duration,
+};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum MidiMsg {
@@ -23,6 +26,7 @@ pub fn decode(m: &[u8]) -> Option<MidiMsg> {
     }
 }
 
+#[cfg(feature = "terminal")]
 pub fn spawn(audio: Sender<Cmd>) -> Receiver<MidiMsg> {
     let (tx, rx) = channel();
     std::thread::spawn(move || {

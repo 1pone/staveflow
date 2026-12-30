@@ -1,0 +1,406 @@
+//! 从 C 接口这一侧测试：几何数据、走带与延迟、导入删除、手指弹奏、非法输入。
+use staveflow_core::*;
+use std::ffi::{CStr, CString};
+use std::path::{Path, PathBuf};
+use std::ptr::{null, null_mut};
+
+const SR: u32 = 48000;
+
+struct T {
+    app: *mut SFApp,
+    render: *mut SFRender,
+    midi: *mut SFMidi,
+    home: PathBuf,
+    /// 已经生成的声音到什么时刻
+    host: f64,
+}
+
+impl T {
+    fn new(name: &str) -> T {
+        let home = std::env::temp_dir().join(format!("sf-ffi-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let mut t = T {
+            app: null_mut(),
+            render: null_mut(),
+            midi: null_mut(),
+            home,
+            host: 100.0,
+        };
+        t.open();
+        t
+    }
+    fn open(&mut self) {
+        let h = CString::new(self.home.to_str().unwrap()).unwrap();
+        self.app =
+            unsafe { sf_app_new(h.as_ptr(), SR, &mut self.render, &mut self.midi, null_mut()) };
+        assert!(!self.app.is_null() && !self.render.is_null() && !self.midi.is_null());
+    }
+    fn close(&mut self) {
+        unsafe {
+            sf_app_free(self.app);
+            sf_render_free(self.render);
+            sf_midi_free(self.midi);
+        }
+    }
+    /// 生成 secs 秒声音，返回峰值。
+    fn sound(&mut self, secs: f64) -> f32 {
+        let mut peak = 0f32;
+        let mut left = (secs * f64::from(SR)) as usize;
+        while left > 0 {
+            let n = left.min(480);
+            let (mut l, mut r) = ([0f32; 480], [0f32; 480]);
+            unsafe {
+                sf_render(
+                    self.render,
+                    self.host,
+                    l.as_mut_ptr(),
+                    r.as_mut_ptr(),
+                    n as u32,
+                )
+            };
+            peak = l[..n]
+                .iter()
+                .chain(&r[..n])
+                .fold(peak, |a, b| a.max(b.abs()));
+            self.host += n as f64 / f64::from(SR);
+            left -= n;
+        }
+        peak
+    }
+    fn state(&self) -> SFPlayState {
+        let mut s = std::mem::MaybeUninit::uninit();
+        unsafe {
+            assert!(sf_play_state(self.app, s.as_mut_ptr()));
+            s.assume_init()
+        }
+    }
+    /// 逐帧推进到 self.host，延迟为 lat。
+    fn play_for(&mut self, secs: f64, lat: f64) -> f32 {
+        let mut peak = 0f32;
+        for _ in 0..(secs * 60.0) as usize {
+            peak = peak.max(self.sound(1.0 / 60.0));
+            unsafe { sf_update(self.app, self.host, lat) };
+        }
+        peak
+    }
+    fn geometry(&self) -> SFGeometry {
+        let mut g = std::mem::MaybeUninit::uninit();
+        unsafe {
+            assert!(sf_geometry(self.app, g.as_mut_ptr()));
+            g.assume_init()
+        }
+    }
+}
+
+impl Drop for T {
+    fn drop(&mut self) {
+        self.close();
+        let _ = std::fs::remove_dir_all(&self.home);
+    }
+}
+
+#[test]
+fn every_builtin_has_geometry_and_sound() {
+    let mut t = T::new("builtin");
+    assert_eq!(unsafe { sf_library_count(t.app) }, 5);
+    for i in 0..5 {
+        let mut it = std::mem::MaybeUninit::uninit();
+        let it = unsafe {
+            assert!(sf_library_item(t.app, i, it.as_mut_ptr()));
+            it.assume_init()
+        };
+        assert!(!it.imported && it.level > 0 && it.seconds > 5.0);
+        assert!(!unsafe { CStr::from_ptr(it.title) }.is_empty());
+        assert!(unsafe { sf_open(t.app, i) });
+        let g = t.geometry();
+        let prims = unsafe { std::slice::from_raw_parts(g.prims, g.prim_count) };
+        assert!(prims.len() > 100 && prims.is_sorted_by(|a, b| a.x0 <= b.x0));
+        assert!(prims.iter().all(|p| p.x1 - p.x0 <= g.max_width));
+        // 每个音头都有发声时间
+        assert!(prims.iter().any(|p| p.flags & TINTED != 0));
+        assert!(
+            prims
+                .iter()
+                .filter(|p| p.flags & TINTED != 0)
+                .all(|p| p.end >= p.start)
+        );
+        let blocks = unsafe { std::slice::from_raw_parts(g.blocks, g.block_count) };
+        let (w, b) = blocks.split_at(g.white_count);
+        assert!(w.iter().all(|k| k.black == 0) && b.iter().all(|k| k.black == 1));
+        assert!(w.is_sorted_by(|a, b| a.start <= b.start));
+        assert!(b.is_sorted_by(|a, b| a.start <= b.start));
+        assert!(
+            blocks
+                .iter()
+                .all(|k| k.end - k.start <= g.max_seconds && k.x + k.width <= 312.0)
+        );
+        let (mut n, mut width) = (0, 0.0);
+        assert!(!unsafe { sf_header(t.app, 0, &mut n, &mut width) }.is_null());
+        assert!(n >= 6 && width > 6.0);
+
+        unsafe { sf_play(t.app, true) };
+        assert!(t.play_for(1.5, 0.0) > 0.02, "第 {i} 首没有声音");
+        let s = t.state();
+        assert!(s.playing && (s.pos - 1.5).abs() < 0.03, "{s:?}");
+    }
+}
+
+#[test]
+fn picture_follows_what_is_heard() {
+    let mut t = T::new("latency");
+    unsafe {
+        sf_open(t.app, 3);
+        sf_play(t.app, true);
+    }
+    let lat = 0.2;
+    // 声音还没到耳朵之前，画面不动
+    t.play_for(0.15, lat);
+    assert_eq!(t.state().pos, 0.0);
+    t.play_for(1.85, lat);
+    assert!((t.state().pos - 1.8).abs() < 0.02, "{}", t.state().pos);
+
+    // 跳转立刻显示目标，不会先闪回旧位置
+    unsafe { sf_seek(t.app, 20.0) };
+    for _ in 0..30 {
+        t.play_for(0.02, lat);
+        assert!(t.state().pos >= 20.0 && t.state().pos < 20.6);
+    }
+    assert!(t.state().pos > 20.2);
+
+    // 暂停后停在听到的位置，再播放从这里继续
+    let p = t.state().pos;
+    unsafe { sf_play(t.app, false) };
+    t.play_for(0.5, lat);
+    assert_eq!(t.state().pos, p);
+    unsafe { sf_play(t.app, true) };
+    t.play_for(1.0, lat);
+    assert!((t.state().pos - (p + 1.0 - lat)).abs() < 0.03);
+}
+
+#[test]
+fn frames_advance_evenly() {
+    let mut t = T::new("even");
+    unsafe {
+        sf_open(t.app, 4);
+        sf_set_speed(t.app, 0.5);
+        sf_play(t.app, true);
+    }
+    t.play_for(1.0, 0.01);
+    let mut last = t.state().pos;
+    for _ in 0..200 {
+        t.play_for(1.01 / 60.0, 0.01);
+        let p = t.state().pos;
+        assert!((p - last - 0.5 / 60.0).abs() < 0.002, "{}", p - last);
+        last = p;
+    }
+}
+
+#[test]
+fn loop_and_end() {
+    let mut t = T::new("loop");
+    unsafe {
+        sf_open(t.app, 0);
+        sf_toggle_loop(t.app);
+    }
+    assert_eq!(t.state().loop_, 1);
+    unsafe {
+        sf_step_measure(t.app, 1);
+        sf_toggle_loop(t.app);
+    }
+    let s = t.state();
+    assert!(s.loop_ == 2 && s.loop_start == 0.0 && s.loop_end > 1.0);
+    unsafe { sf_play(t.app, true) };
+    for _ in 0..(s.loop_end * 90.0) as usize {
+        t.play_for(1.01 / 60.0, 0.05);
+        assert!(t.state().pos <= s.loop_end + 0.03);
+    }
+    unsafe {
+        sf_toggle_loop(t.app);
+        sf_seek(t.app, t.state().end - 0.5);
+    }
+    t.play_for(1.0, 0.05);
+    let s = t.state();
+    assert!(!s.playing && s.pos == s.end);
+    // 结束后再按播放，从头开始
+    unsafe { sf_play(t.app, true) };
+    t.play_for(0.5, 0.05);
+    assert!(t.state().playing && t.state().pos < 0.6);
+}
+
+#[test]
+fn scrubbing_suspends_playback() {
+    let mut t = T::new("scrub");
+    unsafe {
+        sf_open(t.app, 3);
+        sf_play(t.app, true);
+    }
+    t.play_for(1.0, 0.0);
+    unsafe {
+        sf_scrub_begin(t.app);
+        sf_scrub_to(t.app, 30.0);
+    }
+    let x = t.state().scroll_x;
+    t.play_for(0.5, 0.0);
+    assert_eq!(t.state().pos, 30.0);
+    unsafe { sf_scrub_to_x(t.app, x + 12.0) };
+    assert!((t.state().scroll_x - x - 12.0).abs() < 0.02);
+    unsafe { sf_scrub_to_x(t.app, -1e9) };
+    assert_eq!(t.state().pos, 0.0);
+    unsafe {
+        sf_scrub_to(t.app, 40.0);
+        sf_scrub_end(t.app);
+    }
+    t.play_for(0.5, 0.0);
+    assert!(t.state().playing && (t.state().pos - 40.5).abs() < 0.03);
+}
+
+#[test]
+fn mute_silences_one_hand() {
+    let mut t = T::new("mute");
+    unsafe {
+        sf_open(t.app, 3);
+        sf_set_mute(t.app, false, true);
+        sf_set_mute(t.app, true, true);
+        sf_play(t.app, true);
+    }
+    assert!(t.play_for(1.0, 0.0) < 0.001);
+    let mut k = [9u8; 128];
+    unsafe { sf_keys(t.app, k.as_mut_ptr()) };
+    assert_eq!(k, [0; 128]);
+}
+
+#[test]
+fn import_is_remembered_and_removable() {
+    let mut t = T::new("import");
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/scores/minuet-in-g.mxl");
+    let p = CString::new(src.to_str().unwrap()).unwrap();
+    let (mut new, mut err) = (false, null_mut());
+    unsafe {
+        assert_eq!(sf_library_import(t.app, p.as_ptr(), &mut new, &mut err), 5);
+        assert!(new && err.is_null());
+        assert_eq!(sf_library_import(t.app, p.as_ptr(), &mut new, &mut err), 5);
+        assert!(!new);
+    }
+    t.close();
+    t.open();
+    unsafe {
+        assert_eq!(sf_library_count(t.app), 6);
+        assert!(sf_open(t.app, 5));
+        assert!(!sf_library_remove(t.app, 0, &mut err));
+        assert!(!err.is_null());
+        sf_string_free(err);
+        assert!(sf_library_remove(t.app, 5, &mut err));
+        // 正在演奏的乐谱被删掉也不受影响
+        sf_play(t.app, true);
+    }
+    assert!(t.play_for(1.0, 0.0) > 0.02);
+    let bad = CString::new("/nonexistent/a.mid").unwrap();
+    unsafe {
+        err = null_mut();
+        assert_eq!(
+            sf_library_import(t.app, bad.as_ptr(), &mut new, &mut err),
+            -1
+        );
+        assert!(CStr::from_ptr(err).to_str().unwrap().contains("a.mid"));
+        sf_string_free(err);
+    }
+}
+
+#[test]
+fn free_play_by_touch_and_midi() {
+    let mut t = T::new("free");
+    unsafe { sf_open_free_play(t.app) };
+    let live = |t: &T, now| {
+        let mut g = std::mem::MaybeUninit::uninit();
+        unsafe {
+            assert!(sf_live_geometry(t.app, now, 10.0, 4.0, g.as_mut_ptr()));
+            g.assume_init()
+        }
+    };
+    let keys = |t: &T| {
+        let mut k = [0u8; 128];
+        unsafe { sf_keys(t.app, k.as_mut_ptr()) };
+        k
+    };
+    // 同一个键被两只手指按着：第二次松开才停
+    unsafe {
+        sf_press(t.app, 60, 90, t.host);
+        sf_press(t.app, 60, 90, t.host);
+        sf_release(t.app, 60, t.host);
+    }
+    assert_eq!(keys(&t)[60], 1);
+    assert!(t.sound(0.3) > 0.02);
+    unsafe { sf_release(t.app, 60, t.host) };
+    assert_eq!(keys(&t)[60], 0);
+
+    unsafe {
+        sf_midi_message(t.midi, [0x90, 49, 100].as_ptr(), 3);
+        sf_midi_message(t.midi, [0xB0, 64, 127].as_ptr(), 3);
+        sf_midi_message(t.midi, [0xF8].as_ptr(), 1);
+        sf_update(t.app, t.host, 0.0);
+    }
+    assert_eq!(keys(&t)[49], 2);
+    let g = live(&t, t.host + 1.0);
+    assert!(g.block_count >= 2 && g.prim_count >= 4);
+    let b = unsafe { std::slice::from_raw_parts(g.blocks, g.block_count) };
+    let held = b.last().unwrap();
+    assert!(held.black == 1 && held.end == 0.0 && (held.start - 1.0).abs() < 0.01);
+    unsafe { sf_midi_lost(t.app, t.host) };
+    assert_eq!(keys(&t), [0; 128]);
+
+    let g = live(&t, t.host + 30.0);
+    assert_eq!((g.block_count, g.prim_count), (0, 0));
+    unsafe {
+        sf_free_octave(t.app, -5);
+        let mut s = std::mem::MaybeUninit::uninit();
+        assert!(sf_free_state(t.app, s.as_mut_ptr()));
+        assert_eq!(s.assume_init().base, 24);
+    }
+    // 播放中从 MIDI 键盘弹的音单独标色
+    unsafe {
+        sf_open(t.app, 0);
+        sf_midi_message(t.midi, [0x90, 100, 100].as_ptr(), 3);
+        sf_update(t.app, t.host, 0.0);
+    }
+    assert_eq!(keys(&t)[100], 3);
+}
+
+#[test]
+fn bad_input_is_harmless() {
+    unsafe {
+        sf_app_free(null_mut());
+        sf_render_free(null_mut());
+        sf_update(null_mut(), 0.0, 0.0);
+        assert_eq!(sf_library_count(null()), 0);
+        assert!(!sf_play_state(null(), null_mut()));
+        let mut err = null_mut();
+        assert!(sf_app_new(null(), SR, null_mut(), null_mut(), &mut err).is_null());
+        assert!(!err.is_null());
+        sf_string_free(err);
+        let mut l = [1f32; 100];
+        sf_render(null_mut(), 0.0, l.as_mut_ptr(), null_mut(), 100);
+        assert_eq!(l, [0.0; 100]);
+    }
+    let mut t = T::new("bad");
+    unsafe {
+        assert!(!sf_open(t.app, 99));
+        assert!(!sf_play_state(t.app, null_mut()));
+        sf_play(t.app, true);
+        sf_open(t.app, 1);
+        sf_seek(t.app, f64::NAN);
+        assert_eq!(t.state().pos, 0.0);
+        sf_seek_measure(t.app, i64::MAX);
+        sf_step_measure(t.app, i32::MIN);
+        sf_set_speed(t.app, f64::INFINITY);
+        sf_scrub_to_x(t.app, f32::NAN);
+        assert!(t.state().pos.is_finite());
+    }
+    // 采样率不受支持：返回错误，而不是崩溃
+    let h = CString::new(t.home.to_str().unwrap()).unwrap();
+    unsafe {
+        let mut err = null_mut();
+        assert!(sf_app_new(h.as_ptr(), 1, null_mut(), null_mut(), &mut err).is_null());
+        sf_string_free(err);
+    }
+    assert!(t.sound(0.1) < 0.001);
+}

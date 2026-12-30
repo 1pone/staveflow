@@ -1,0 +1,403 @@
+import QuartzCore
+import StaveflowCore
+import SwiftUI
+
+struct Piece: Identifiable, Equatable {
+    var id: Int
+    var title: String
+    var composer: String
+    var level: Int
+    var imported: Bool
+    var seconds: Double
+}
+
+/// What the controls show while a score plays; only published when something changes.
+struct PlayInfo: Equatable {
+    var title = ""
+    var playing = false
+    var measure = 0, measures = 0
+    var bpm = 0, speed = 100
+    var window = 3.0
+    var muteRight = false, muteLeft = false, metronome = false
+    var loop = 0
+    var loopStart = 0.0, loopEnd = 0.0
+    var end = 0.0
+}
+
+struct FreeInfo: Equatable {
+    var base = 48
+    var bpm = 90
+    var metronome = false, sustain = false, hasNotes = false
+}
+
+/// The position, apart from the rest because it changes many times a second.
+final class PlayClock: ObservableObject {
+    @Published var pos = 0.0
+}
+
+/// Owns the engine and connects it to sound, MIDI and the interface. Main thread only.
+final class AppModel: ObservableObject {
+    enum Screen { case library, play, free }
+
+    @Published private(set) var screen = Screen.library
+    @Published private(set) var pieces: [Piece] = []
+    @Published var selected = 0
+    @Published private(set) var play = PlayInfo()
+    @Published private(set) var free = FreeInfo()
+    @Published private(set) var volume = 80
+    @Published private(set) var devices: [String] = []
+    @Published private(set) var toast: (text: String, bad: Bool)?
+    @Published private(set) var chinese = false
+    @Published var confirmDelete: Piece?
+    /// A computer keyboard is attached: its keys are printed on the piano.
+    @Published var hasKeyboard = false
+    let clock = PlayClock()
+
+    /// Shows the file picker; set by the root view controller.
+    var pickFiles: () -> Void = {}
+    /// Redraws the stage; set by the stage view while it is on screen.
+    var wakeStage: (() -> Void)?
+
+    let home: String
+    let app: OpaquePointer
+    private let audio: AudioOutput
+    private let midi: MIDIInput
+    private var toastTimer: Timer?
+    private var resumeLater = false
+    private var typing: [Int: UInt8] = [:]
+    private var shownPos = -1.0
+
+    init() throws {
+        home = Storage.home()
+        Lang.start(home: home)
+        var render: OpaquePointer?, port: OpaquePointer?, error: UnsafeMutablePointer<CChar>?
+        guard let a = sf_app_new(home, UInt32(AudioOutput.sampleRate), &render, &port, &error),
+              let render, let port
+        else { throw EngineError(message: Self.take(error)) }
+        app = a
+        // The engine lives as long as the process, so these pointers stay valid on every thread
+        audio = AudioOutput(render: render)
+        midi = MIDIInput(midi: port)
+        chinese = Lang.zh
+        volume = Int(sf_volume(app))
+        reload()
+        if let s = sf_library_broken(app) {
+            say(tr("Could not read: ", "以下乐谱读取失败：") + Self.take(s), bad: true)
+        }
+        audio.onInterrupt = { [weak self] mayResume in
+            guard let self else { return }
+            resumeLater = mayResume && play.playing
+            setPlaying(false)
+        }
+        audio.onResume = { [weak self] in
+            guard let self, resumeLater else { return }
+            resumeLater = false
+            setPlaying(true)
+        }
+        audio.onError = { [weak self] in
+            self?.say(tr("No sound: ", "无法发声：") + $0, bad: true)
+        }
+        midi.onMessage = { [weak self] in self?.changed() }
+        midi.onChange = { [weak self] names, lost in
+            guard let self else { return }
+            if lost { sf_midi_lost(app, CACurrentMediaTime()) }
+            devices = names
+            say(names.isEmpty ? tr("MIDI device disconnected", "MIDI 设备已断开")
+                : tr("MIDI connected: ", "已连接 MIDI：") + names.joined(separator: tr(", ", "、")))
+            changed()
+        }
+        midi.scan()
+    }
+
+    struct EngineError: Error { var message: String }
+
+    private static func take(_ s: UnsafeMutablePointer<CChar>?) -> String {
+        guard let s else { return tr("Unknown error", "未知错误") }
+        defer { sf_string_free(s) }
+        return String(cString: s)
+    }
+
+    func activate() { audio.start() }
+
+    /// In the background nothing is visible, so nothing plays either.
+    func deactivate() {
+        setPlaying(false)
+        releaseAll()
+        audio.stop()
+    }
+
+    func say(_ text: String, bad: Bool = false) {
+        toast = (text, bad)
+        toastTimer?.invalidate()
+        toastTimer = .scheduledTimer(withTimeInterval: bad ? 8 : 4, repeats: false) { [weak self] _ in
+            self?.toast = nil
+        }
+    }
+
+    // MARK: Library
+
+    private func reload() {
+        pieces = (0..<sf_library_count(app)).compactMap { i in
+            var it = SFItem()
+            guard sf_library_item(app, i, &it) else { return nil }
+            return Piece(id: i, title: String(cString: it.title), composer: String(cString: it.composer),
+                         level: Int(it.level), imported: it.imported, seconds: it.seconds)
+        }
+        selected = min(selected, max(pieces.count - 1, 0))
+    }
+
+    /// Returns the index in the library, or nil after telling the user what went wrong.
+    @discardableResult
+    func importFile(_ url: URL) -> Int? {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        // The file may still be in iCloud: the coordinator fetches it first
+        var result: Int64 = -1, isNew = false
+        var error: UnsafeMutablePointer<CChar>?, problem: NSError?
+        NSFileCoordinator().coordinate(readingItemAt: url, options: .withoutChanges, error: &problem) {
+            result = sf_library_import(app, $0.path, &isNew, &error)
+        }
+        guard result >= 0 else {
+            let why = problem?.localizedDescription ?? Self.take(error)
+            say(tr("Import failed: ", "导入失败：") + why, bad: true)
+            return nil
+        }
+        reload()
+        selected = Int(result)
+        let t = pieces[selected].title
+        say(isNew ? tr("Imported “\(t)”", "已导入《\(t)》") : tr("“\(t)” is already in the library", "《\(t)》已在曲库中"))
+        return selected
+    }
+
+    /// "Open in" from another app: import and start right away.
+    func openFile(_ url: URL) {
+        if let i = importFile(url) { open(i) }
+    }
+
+    func askDelete(_ p: Piece) {
+        if p.imported { confirmDelete = p } else {
+            say(tr("Built-in pieces cannot be deleted", "内置乐曲不能删除"), bad: true)
+        }
+    }
+
+    func delete(_ p: Piece) {
+        var error: UnsafeMutablePointer<CChar>?
+        if sf_library_remove(app, p.id, &error) {
+            say(tr("Removed from the library", "已从曲库删除"))
+        } else {
+            say(tr("Could not delete: ", "删除失败：") + Self.take(error), bad: true)
+        }
+        reload()
+    }
+
+    func toggleLanguage() {
+        let ok = Lang.set(!Lang.zh, home: home)
+        chinese = Lang.zh
+        if ok { say(tr("Language: English", "界面语言：中文")) } else {
+            say(tr("Could not save the language setting", "语言设置保存失败"), bad: true)
+        }
+    }
+
+    // MARK: Screens
+
+    func open(_ i: Int) {
+        guard pieces.indices.contains(i), sf_open(app, i) else { return }
+        selected = i
+        typing = [:]
+        play = PlayInfo(title: pieces[i].title)
+        shownPos = -1
+        screen = .play
+        audio.measure()
+        changed()
+    }
+
+    func openFree() {
+        sf_open_free_play(app)
+        typing = [:]
+        screen = .free
+        audio.measure()
+        changed()
+    }
+
+    func close() {
+        sf_close(app)
+        typing = [:]
+        screen = .library
+        UIApplication.shared.isIdleTimerDisabled = false
+    }
+
+    /// Something happened outside the frame loop.
+    func changed() {
+        if let wakeStage { wakeStage() } else { sf_update(app, CACurrentMediaTime(), 0) }
+        // Right away, not with the next frame: two quick taps must both count
+        publish()
+    }
+
+    /// Advances to the moment the next frame is seen. Returns whether more frames are needed.
+    func advance(to host: Double) -> Bool {
+        sf_update(app, host, audio.latency)
+        publish()
+        return sf_busy(app)
+    }
+
+    private func publish() {
+        var s = SFPlayState()
+        if sf_play_state(app, &s) {
+            let p = PlayInfo(
+                title: play.title, playing: s.playing, measure: Int(s.measure), measures: Int(s.measure_count),
+                bpm: Int(s.bpm.rounded()), speed: Int((s.speed * 100).rounded()), window: s.window,
+                muteRight: s.mute_right, muteLeft: s.mute_left, metronome: s.metronome, loop: Int(s.loop),
+                loopStart: s.loop_start, loopEnd: s.loop_end, end: s.end)
+            if p.playing != play.playing { UIApplication.shared.isIdleTimerDisabled = p.playing }
+            if p != play { play = p }
+            // The bar moves a few points per second at most; ten updates are plenty
+            if abs(s.pos - shownPos) >= 0.1 || !s.playing && s.pos != shownPos {
+                shownPos = s.pos
+                clock.pos = s.pos
+            }
+        }
+        var f = SFFreeState()
+        if sf_free_state(app, &f) {
+            let n = FreeInfo(base: Int(f.base), bpm: Int(f.bpm.rounded()), metronome: f.metronome,
+                             sustain: f.sustain, hasNotes: f.note_count > 0)
+            if n != free { free = n }
+        }
+    }
+
+    // MARK: Playback
+
+    func setPlaying(_ on: Bool) {
+        if on, !audio.running { audio.start() }
+        sf_play(app, on)
+        changed()
+    }
+    func togglePlay() { setPlaying(!play.playing) }
+    func step(_ measures: Int) { sf_step_measure(app, Int32(measures)); changed() }
+    func toStart() { sf_seek(app, 0); changed() }
+    func jump(toMeasure m: Int) { sf_seek_measure(app, Int64(m)); changed() }
+    func setSpeed(_ percent: Int) { sf_set_speed(app, Double(percent) / 100); changed() }
+    func toggleMute(left: Bool) { sf_set_mute(app, left, !(left ? play.muteLeft : play.muteRight)); changed() }
+    func toggleLoop() { sf_toggle_loop(app); changed() }
+    func toggleMetronome() { sf_set_metronome(app, !play.metronome); changed() }
+    func setWindow(_ s: Double) { sf_set_window(app, s); changed() }
+    func setVolume(_ v: Int) {
+        sf_set_volume(app, Int32(v))
+        volume = Int(sf_volume(app))
+    }
+    func beginScrub() { sf_scrub_begin(app); changed() }
+    func scrub(to s: Double) { sf_scrub_to(app, s); changed() }
+    func scrub(toX x: Float) { sf_scrub_to_x(app, x); changed() }
+    func endScrub() { sf_scrub_end(app); changed() }
+
+    // MARK: Playing by hand
+
+    func press(_ midi: UInt8, velocity: UInt8) {
+        sf_press(app, midi, velocity, CACurrentMediaTime())
+        changed()
+    }
+    func release(_ midi: UInt8) {
+        sf_release(app, midi, CACurrentMediaTime())
+        changed()
+    }
+    func releaseAll() {
+        typing = [:]
+        sf_release_all(app, CACurrentMediaTime())
+        changed()
+    }
+    func octave(_ d: Int) { sf_free_octave(app, Int32(d)); changed() }
+    func toggleSustain() { sf_free_sustain(app, !free.sustain); changed() }
+    func toggleFreeMetronome() { sf_free_metronome(app, !free.metronome, Double(free.bpm)); changed() }
+    func setTempo(_ bpm: Int) { sf_free_metronome(app, free.metronome, Double(bpm)); changed() }
+    func clearNotes() { sf_free_clear(app); changed() }
+
+    // MARK: Computer keyboard
+
+    enum Key: Equatable {
+        case char(Character), up, down, left, right, pageUp, pageDown, home, end, enter, space, tab, escape, backspace
+    }
+
+    /// The same keys as in the terminal version. `code` identifies the physical key. Returns
+    /// false for keys that mean nothing here.
+    func keyDown(_ k: Key, code: Int) -> Bool {
+        guard confirmDelete == nil else { return false }
+        switch screen {
+        case .library: return libraryKey(k)
+        case .play: return playKey(k)
+        case .free:
+            if case .char(let c) = k, let u = c.unicodeScalars.first {
+                let off = sf_typing_offset(u.value)
+                guard off >= 0 else { return false }
+                guard typing[code] == nil else { return true }
+                let m = UInt8(min(free.base + Int(off), 108))
+                typing[code] = m
+                press(m, velocity: 88)
+                return true
+            }
+            return freeKey(k)
+        }
+    }
+
+    func keyUp(code: Int) {
+        if let m = typing.removeValue(forKey: code) { release(m) }
+    }
+
+    private func libraryKey(_ k: Key) -> Bool {
+        let n = pieces.count
+        switch k {
+        case .up, .char("k"): selected = (selected + n - 1) % n
+        case .down, .char("j"): selected = (selected + 1) % n
+        case .pageUp: selected = max(selected - 10, 0)
+        case .pageDown: selected = min(selected + 10, n - 1)
+        case .home: selected = 0
+        case .end: selected = n - 1
+        case .enter: open(selected)
+        case .char("f"): openFree()
+        case .char("i"): pickFiles()
+        case .char("d"), .backspace: askDelete(pieces[selected])
+        case .char("l"): toggleLanguage()
+        default: return false
+        }
+        return true
+    }
+
+    private func playKey(_ k: Key) -> Bool {
+        switch k {
+        case .escape, .char("q"): close()
+        case .space: togglePlay()
+        case .left: step(-1)
+        case .right: step(1)
+        case .pageUp: step(-8)
+        case .pageDown: step(8)
+        case .home: toStart()
+        case .up: setSpeed(play.speed + 5)
+        case .down: setSpeed(play.speed - 5)
+        case .char("1"): toggleMute(left: false)
+        case .char("2"): toggleMute(left: true)
+        case .char("l"): toggleLoop()
+        case .char("m"): toggleMetronome()
+        case .char("["): setWindow(play.window * 1.25)
+        case .char("]"): setWindow(play.window / 1.25)
+        case .char("-"): setVolume(volume - 10)
+        case .char("="), .char("+"): setVolume(volume + 10)
+        default: return false
+        }
+        return true
+    }
+
+    private func freeKey(_ k: Key) -> Bool {
+        switch k {
+        case .escape: close()
+        case .left: octave(-1)
+        case .right: octave(1)
+        case .space: toggleSustain()
+        case .tab: toggleFreeMetronome()
+        case .pageUp: setTempo(free.bpm + 5)
+        case .pageDown: setTempo(free.bpm - 5)
+        case .backspace: clearNotes()
+        case .up: setVolume(volume + 10)
+        case .down: setVolume(volume - 10)
+        default: return false
+        }
+        return true
+    }
+}

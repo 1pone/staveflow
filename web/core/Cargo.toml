@@ -1,0 +1,38 @@
+[package]
+name = "staveflow-web"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+description = "The Staveflow engine as WebAssembly for the web app"
+license = "MIT"
+publish = false
+
+[lib]
+name = "staveflow_web"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+anyhow = "1.0.105"
+staveflow = { path = "../..", default-features = false }
+# 与 iPad 版共用播放状态、时钟和 C 接口
+staveflow-ios = { path = "../../ios/core", default-features = false }
+
+[build-dependencies]
+ttf-parser = "0.25.1"
+
+# 独立的工作区：不影响根目录终端版的构建和发布
+[workspace]
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[profile.dev.package."*"]
+opt-level = 3
+
+# 只有合成器需要速度，其余的以小为先
+[profile.release.package.rustysynth]
+opt-level = 3

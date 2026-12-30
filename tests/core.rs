@@ -331,6 +331,83 @@ fn engine_plays_seeks_mutes_loops_and_stops() {
     assert!(r.run(1.0) < 0.01);
 }
 
+/// 0 秒踩下踏板并弹一个和弦，键很快松开，声音只靠踏板延续。
+fn pedalled() -> Rig {
+    let at = |t, k| Ev { t, k };
+    let mut ev = vec![at(0.0, EvKind::Pedal(true))];
+    ev.extend([36, 48, 60].map(|k| at(0.0, EvKind::On(1, k, 110))));
+    ev.extend([36, 48, 60].map(|k| at(0.2, EvKind::Off(1, k))));
+    ev.push(at(30.0, EvKind::Pedal(false)));
+    let mut r = Rig::new();
+    r.1.send(Cmd::Load(ev, 31.0)).unwrap();
+    r.1.send(Cmd::Play(true)).unwrap();
+    assert!(r.run(1.0) > 0.03);
+    r
+}
+
+#[test]
+fn pausing_and_seeking_release_pedalled_notes() {
+    // 踏板踩着时，声音本来会一直延续
+    let mut r = pedalled();
+    r.run(1.0);
+    assert!(r.run(0.2) > 0.01);
+    // 网页和 iPad 暂停时会紧接着跳到听到的位置
+    let mut r = pedalled();
+    r.1.send(Cmd::Play(false)).unwrap();
+    r.1.send(Cmd::Seek(0.95)).unwrap();
+    r.run(1.0);
+    assert!(r.run(0.2) < 0.002, "暂停后仍有延音");
+    // 暂停中再跳转，也不能把踏板踩回去
+    let mut r = pedalled();
+    r.1.send(Cmd::Play(false)).unwrap();
+    r.run(0.01);
+    r.1.send(Cmd::Seek(5.0)).unwrap();
+    r.run(1.0);
+    assert!(r.run(0.2) < 0.002, "暂停中跳转后仍有延音");
+    // 播放中跳到另一处踩着踏板的地方，旧的音要放开
+    let mut r = pedalled();
+    r.1.send(Cmd::Seek(10.0)).unwrap();
+    r.run(1.0);
+    assert!(r.run(0.2) < 0.002, "跳转后仍有延音");
+}
+
+#[test]
+fn pedal_comes_back_when_playing_on() {
+    let on = |k| Ev {
+        t: 2.0,
+        k: EvKind::On(1, k, 110),
+    };
+    let ev = vec![
+        Ev {
+            t: 0.0,
+            k: EvKind::Pedal(true),
+        },
+        on(48),
+        Ev {
+            t: 2.1,
+            k: EvKind::Off(1, 48),
+        },
+        Ev {
+            t: 30.0,
+            k: EvKind::Pedal(false),
+        },
+    ];
+    for seek in [false, true] {
+        let mut r = Rig::new();
+        r.1.send(Cmd::Load(ev.clone(), 31.0)).unwrap();
+        r.1.send(Cmd::Play(true)).unwrap();
+        r.run(1.0);
+        r.1.send(Cmd::Play(false)).unwrap();
+        r.run(0.2);
+        if seek {
+            r.1.send(Cmd::Seek(1.0)).unwrap();
+        }
+        r.1.send(Cmd::Play(true)).unwrap();
+        r.run(2.5);
+        assert!(r.run(0.2) > 0.01, "继续播放后踏板没有恢复");
+    }
+}
+
 #[test]
 fn live_input_sounds_without_a_score() {
     let mut r = Rig::new();

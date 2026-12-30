@@ -1,0 +1,4 @@
+module StaveflowCore {
+    header "staveflow_core.h"
+    export *
+}

@@ -1,21 +1,28 @@
 //! 发声与播放时钟。音序器跑在音频回调里，画面读取它的位置，所以声画不会漂移。
 
-use crate::lang::tr;
 use crate::score::{Score, TPQ, TimeMap};
 use crate::t;
-use anyhow::{Context, Result, anyhow};
-use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use anyhow::{Result, anyhow};
 use rustysynth::{SoundFont, Synthesizer, SynthesizerSettings};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
-use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::{Duration, Instant};
+use std::sync::mpsc::Receiver;
+#[cfg(feature = "terminal")]
+use {
+    crate::lang::tr,
+    anyhow::Context,
+    cpal::traits::{DeviceTrait, HostTrait, StreamTrait},
+    std::sync::mpsc::{Sender, channel},
+    std::time::{Duration, Instant},
+};
 
 const LIVE: i32 = 2;
 /// 内置音色偏轻，补一点增益。
 const GAIN: f32 = 2.0;
 /// 音序器的时间粒度（采样数），44.1kHz 下约 1.5ms。
 const CHUNK: usize = 64;
+/// 跳转后隔这么多秒才恢复踏板。合成器在渲染时才真正松开音，立刻踩回去会把旧的音留住。
+const REPEDAL: f64 = 0.01;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum EvKind {
@@ -131,6 +138,8 @@ pub struct Engine {
     idx: usize,
     end: f64,
     pos: f64,
+    /// 离恢复踏板还有多少秒；只在播放时倒数，所以暂停时踏板总是松开的
+    repedal: Option<f64>,
     speed: f64,
     playing: bool,
     mute: [bool; 2],
@@ -168,6 +177,7 @@ impl Engine {
             idx: 0,
             end: 0.0,
             pos: 0.0,
+            repedal: None,
             speed: 1.0,
             playing: false,
             mute: [false; 2],
@@ -192,18 +202,20 @@ impl Engine {
         self.quiet();
         self.pos = t.clamp(0.0, self.end);
         self.idx = self.ev.partition_point(|e| e.t < self.pos - 1e-9);
-        // 恢复跳转点的踏板状态
-        if let Some(EvKind::Pedal(true)) = self.ev[..self.idx]
-            .iter()
-            .rev()
-            .map(|e| e.k)
-            .find(|k| matches!(k, EvKind::Pedal(_)))
-        {
-            self.pedal(true);
-        }
+        self.restore_pedal();
+    }
+
+    /// 播放时按当前位置恢复踏板状态。
+    fn restore_pedal(&mut self) {
+        let last = self.ev[..self.idx].iter().rev().find_map(|e| match e.k {
+            EvKind::Pedal(d) => Some(d),
+            _ => None,
+        });
+        self.repedal = (last == Some(true)).then_some(REPEDAL);
     }
 
     fn pedal(&mut self, d: bool) {
+        self.repedal = None;
         for ch in 0..2 {
             self.synth
                 .process_midi_message(ch, 0xB0, 64, if d { 127 } else { 0 });
@@ -226,6 +238,7 @@ impl Engine {
                 }
                 if !p {
                     self.quiet();
+                    self.restore_pedal();
                 }
                 self.playing = p;
             }
@@ -276,6 +289,12 @@ impl Engine {
             let n = block.len() / channels;
             let dt = n as f64 / self.sr;
             if self.playing {
+                if let Some(left) = &mut self.repedal {
+                    *left -= dt;
+                    if *left <= 0.0 {
+                        self.pedal(true);
+                    }
+                }
                 while self.idx < self.ev.len() && self.ev[self.idx].t <= self.pos {
                     match self.ev[self.idx].k {
                         EvKind::On(h, k, v) if !self.mute[h as usize] => {
@@ -340,6 +359,7 @@ fn soft(x: f32) -> f32 {
     }
 }
 
+#[cfg(feature = "terminal")]
 pub struct Audio {
     pub tx: Sender<Cmd>,
     pub shared: Arc<Shared>,
@@ -348,6 +368,7 @@ pub struct Audio {
     _stream: Option<cpal::Stream>,
 }
 
+#[cfg(feature = "terminal")]
 pub fn load_soundfont(path: Option<&std::path::Path>) -> Result<Arc<SoundFont>> {
     let bytes: std::borrow::Cow<[u8]> = match path {
         Some(p) => std::fs::read(p)
@@ -357,11 +378,16 @@ pub fn load_soundfont(path: Option<&std::path::Path>) -> Result<Arc<SoundFont>> 
             .as_slice()
             .into(),
     };
+    parse_soundfont(&bytes)
+}
+
+pub fn parse_soundfont(bytes: &[u8]) -> Result<Arc<SoundFont>> {
     Ok(Arc::new(SoundFont::new(&mut &bytes[..]).map_err(|e| {
         anyhow!(t!("Invalid soundfont: {e}", "音色库无效：{e}"))
     })?))
 }
 
+#[cfg(feature = "terminal")]
 impl Audio {
     pub fn start(sf: &Arc<SoundFont>) -> Result<Audio> {
         let shared = Arc::new(Shared::default());

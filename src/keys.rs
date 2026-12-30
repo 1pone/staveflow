@@ -2,6 +2,7 @@
 
 use crate::engrave::LiveNote;
 use crate::score::Score;
+#[cfg(feature = "terminal")]
 use ratatui::{buffer::Buffer, layout::Rect, style::Color};
 use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Transform};
 
@@ -72,6 +73,7 @@ impl Keyboard {
     }
 }
 
+#[cfg(feature = "terminal")]
 fn rgb(c: Rgb) -> Color {
     Color::Rgb(c[0], c[1], c[2])
 }
@@ -215,6 +217,7 @@ fn lanes(kb: &Keyboard) -> Vec<(i32, i32, Rgb)> {
 
 impl Fall {
     /// 用八分块字符画，每格竖向 8 级。
+    #[cfg(feature = "terminal")]
     pub fn cells(&self, buf: &mut Buffer, area: Rect, kb: &Keyboard) {
         let (w, h) = (i32::from(area.width), i32::from(area.height) * 8);
         let mut px = vec![BG; (w * h) as usize];
@@ -330,6 +333,7 @@ fn rounded(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
 }
 
 /// 用「上下两种颜色」最接近地表示一格的 8 个子像素，返回（下半高度，下色，上色）。
+#[cfg(feature = "terminal")]
 fn split(col: &[Rgb; 8]) -> (usize, Rgb, Rgb) {
     let runs = col.windows(2).filter(|p| p[0] != p[1]).count();
     if runs <= 1 {
@@ -362,6 +366,7 @@ fn split(col: &[Rgb; 8]) -> (usize, Rgb, Rgb) {
 }
 
 /// 琴键。down 给出按下的键的颜色，label 给出键面文字（自由演奏的键位）。
+#[cfg(feature = "terminal")]
 pub fn piano(
     buf: &mut Buffer,
     area: Rect,

@@ -52,7 +52,8 @@ pub struct Tint {
 }
 
 #[derive(Clone, Debug)]
-enum Shape2 {
+pub enum Shape2 {
+    /// 字符、x、y、缩放
     Glyph(char, f32, f32, f32),
     /// 直线：x0 y0 x1 y1 粗细
     Line(f32, f32, f32, f32, f32),
@@ -62,13 +63,14 @@ enum Shape2 {
     Tie(f32, f32, f32, f32),
 }
 
+/// 一个图元。x、x1 是用来裁剪的横向范围；y 坐标以上谱表最上线为 0，向下为正。
 #[derive(Clone, Debug)]
-struct Prim {
-    x: f32,
-    x1: f32,
-    s: Shape2,
-    tint: Option<Tint>,
-    faint: bool,
+pub struct Prim {
+    pub x: f32,
+    pub x1: f32,
+    pub s: Shape2,
+    pub tint: Option<Tint>,
+    pub faint: bool,
 }
 
 pub struct Theme {
@@ -947,8 +949,7 @@ impl Engraving {
             .starts
             .partition_point(|s| *s as f64 <= tick)
             .saturating_sub(1);
-        let (g, f, key, time) = self.heads[m];
-        let head_w = 4.6 + key.unsigned_abs() as f32 * 0.95 + 2.6;
+        let (head_w, head) = self.header(m);
 
         let (x0, x1) = ((head_w * sp - ox) / sp - 1.0, (w - ox) / sp);
         let from = self.prims.partition_point(|p| p.x < x0 - self.max_w);
@@ -980,17 +981,40 @@ impl Engraving {
         }
         // 左侧固定的谱号、调号、拍号
         c.header_bg(head_w * sp, self.bass_y, th);
+        for p in &head {
+            c.prim(p, 0.0, th.ink);
+        }
+    }
+
+    /// 排好的全部图元，按 x 排序。供其他前端自行绘制。
+    pub fn prims(&self) -> &[Prim] {
+        &self.prims
+    }
+
+    /// 第 m 小节时固定在左侧的谱号、调号、拍号：返回宽度和图元，x 从画面左边算起。
+    /// 谱线、左侧竖线和花括号不在内，它们的粗细取决于像素。
+    pub fn header(&self, m: usize) -> (f32, Vec<Prim>) {
+        let (g, f, key, time) = self.heads[m];
+        let head_w = 4.6 + key.unsigned_abs() as f32 * 0.95 + 2.6;
+        let mut v = vec![];
+        let mut glyph = |ch: char, x: f32, y: f32| {
+            v.push(Prim {
+                x,
+                x1: x + 3.0,
+                s: Shape2::Glyph(ch, x, y, 1.0),
+                tint: None,
+                faint: false,
+            })
+        };
         for (st, clef) in [g, f].into_iter().enumerate() {
             let y0 = if st == 1 { self.bass_y } else { 0.0 };
             let (gl, y) = clef_glyph(clef);
-            c.glyph(gl, 1.4 * sp, y0 + y, 1.0, th.ink);
+            glyph(gl, 1.4, y0 + y);
             for (i, y) in key_ys(key, clef).into_iter().enumerate() {
-                c.glyph(
+                glyph(
                     accidental_glyph(key.signum()),
-                    (4.5 + i as f32 * 0.95) * sp,
+                    4.5 + i as f32 * 0.95,
                     y0 + y,
-                    1.0,
-                    th.ink,
                 );
             }
             let tx = 4.9 + key.unsigned_abs() as f32 * 0.95;
@@ -998,15 +1022,29 @@ impl Engraving {
                 let s = v.to_string();
                 for (i, ch) in s.chars().enumerate() {
                     let x = tx + i as f32 * 1.2 + if s.len() == 1 { 0.3 } else { -0.2 };
-                    c.glyph(
+                    glyph(
                         char::from_u32(0xE080 + ch.to_digit(10).unwrap()).unwrap(),
-                        x * sp,
+                        x,
                         y0 + y,
-                        1.0,
-                        th.ink,
                     );
                 }
             }
+        }
+        (head_w, v)
+    }
+
+    /// x_at 的反函数：横坐标对应的播放位置，用于拖动谱面。
+    pub fn tick_at(&self, x: f32) -> f64 {
+        let i = self.anchors.partition_point(|a| a.1 <= x);
+        if i == 0 {
+            return self.anchors[0].0 as f64;
+        }
+        let (t0, x0) = self.anchors[i - 1];
+        match self.anchors.get(i) {
+            Some(&(t1, x1)) if x1 > x0 => {
+                t0 as f64 + (t1 - t0) as f64 * f64::from((x - x0) / (x1 - x0))
+            }
+            _ => t0 as f64,
         }
     }
 }
@@ -1019,6 +1057,77 @@ pub struct LiveNote {
     pub off: Option<f64>,
 }
 
+/// 自由演奏谱面里下谱表最上线的 y。
+pub const LIVE_BASS_Y: f32 = 9.0;
+/// 自由演奏谱面每秒移动的距离（线间距）。
+pub const LIVE_RATE: f32 = 8.0;
+
+/// 自由演奏的一个音写在哪里：谱表、y、临时记号。
+fn live_pos(m: u8) -> (u8, f32, i32) {
+    let (step, alter) = spell(m, 0);
+    let staff = (m < 60) as u8;
+    let clef = if staff == 1 { Clef::F } else { Clef::G };
+    (staff, staff_y(staff, clef, step, LIVE_BASS_Y), alter)
+}
+
+/// 自由演奏谱面的上下边界，随弹过的音伸展。
+pub fn live_bounds(notes: &[LiveNote]) -> (f32, f32) {
+    let (mut top, mut bottom) = (-4.0f32, LIVE_BASS_Y + 8.0);
+    for n in notes {
+        let y = live_pos(n.midi).1;
+        top = top.min(y - 1.5).max(-9.0);
+        bottom = bottom.max(y + 1.5).min(LIVE_BASS_Y + 14.0);
+    }
+    (top, bottom)
+}
+
+/// 自由演奏的谱面图元，x 以播放线为 0。正按着的音 tint 为 (0, 1)，已松开的为 (-1, 0)，
+/// 按 tick = 0 上色即可；加线标为 faint。
+pub fn live_prims(notes: &[LiveNote], now: f64) -> Vec<Prim> {
+    let mut v = vec![];
+    for n in notes {
+        let x = -((now - n.on) as f32) * LIVE_RATE;
+        let end = -(n.off.map_or(0.0, |o| now - o) as f32) * LIVE_RATE;
+        let (staff, y, alter) = live_pos(n.midi);
+        let mut push = |s, t: Option<(i64, i64)>| {
+            v.push(Prim {
+                x: x - 2.0,
+                x1: end + 2.0,
+                s,
+                tint: t.map(|(start, end)| Tint {
+                    start,
+                    end,
+                    hand: staff,
+                }),
+                faint: t.is_none(),
+            })
+        };
+        let done = Some((-1, 0));
+        let own = if n.off.is_none() { Some((0, 1)) } else { done };
+        if end > x + 0.4 {
+            push(Shape2::Line(x + 0.4, y, end, y, 0.24), done);
+        }
+        let y0 = if staff == 1 { LIVE_BASS_Y } else { 0.0 };
+        let mut ledger =
+            |l: f32| push(Shape2::Line(x - 0.95, y0 + l, x + 0.95, y0 + l, 0.14), None);
+        let mut l = -1.0;
+        while l >= y - y0 - 0.1 {
+            ledger(l);
+            l -= 1.0;
+        }
+        let mut l = 5.0;
+        while l <= y - y0 + 0.1 {
+            ledger(l);
+            l += 1.0;
+        }
+        push(Shape2::Glyph(sym::BLACK, x - HEAD_W / 2.0, y, 1.0), own);
+        if alter != 0 {
+            push(Shape2::Glyph(accidental_glyph(alter), x - 1.8, y, 1.0), own);
+        }
+    }
+    v
+}
+
 /// 自由演奏：不猜节奏，只按时间先后把弹过的音写到大谱表上。
 pub fn draw_live(
     font: &MusicFont,
@@ -1028,19 +1137,8 @@ pub fn draw_live(
     playhead: f32,
     th: &Theme,
 ) {
-    let bass_y = 9.0;
-    let (mut top, mut bottom) = (-4.0f32, bass_y + 8.0);
-    let pos = |m: u8| {
-        let (step, alter) = spell(m, 0);
-        let staff = (m < 60) as u8;
-        let clef = if staff == 1 { Clef::F } else { Clef::G };
-        (staff, staff_y(staff, clef, step, bass_y), alter)
-    };
-    for n in notes {
-        let y = pos(n.midi).1;
-        top = top.min(y - 1.5).max(-9.0);
-        bottom = bottom.max(y + 1.5).min(bass_y + 14.0);
-    }
+    let bass_y = LIVE_BASS_Y;
+    let (top, bottom) = live_bounds(notes);
     let mut c = Canvas::begin(font, pm, top, bottom - top, th);
     let (w, sp) = (c.w, c.sp);
     c.staff_lines(bass_y, th.staff);
@@ -1054,7 +1152,7 @@ pub fn draw_live(
     );
     for n in notes {
         let x = px - ((now - n.on) as f32) * 8.0 * sp;
-        let (staff, y, alter) = pos(n.midi);
+        let (staff, y, alter) = live_pos(n.midi);
         let end = px - (n.off.map_or(0.0, |o| now - o) as f32) * 8.0 * sp;
         if end < 3.0 * sp {
             continue;

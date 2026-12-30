@@ -1,0 +1,345 @@
+// End-to-end test of the production build in the installed Chrome: npm run build && npm test
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { launch } from './browser.mjs'
+
+const scores = new URL('../../assets/scores/', import.meta.url).pathname
+const b = await launch()
+const id = (n) => `[data-id="${n}"]`
+
+/** Opens the app and waits for the piano sound. */
+async function start(p, query = '') {
+  await p.goto(`${b.url}?debug&${query}`)
+  await p.waitForFunction(() => window.staveflow?.model.state.sound.state === 'ready')
+}
+const state = (p) => p.evaluate(() => window.staveflow.model.state)
+const pos = (p) => p.evaluate(() => window.staveflow.model.core.playState()?.pos)
+
+/** Loudest sample of the next `ms` milliseconds, taken behind the worklet. */
+const loudness = (p, ms) => p.evaluate(async (ms) => {
+  const { audio } = window.staveflow.model
+  while (!audio.node || !audio.running) await new Promise((r) => setTimeout(r, 20))
+  const a = audio.ctx.createAnalyser()
+  a.fftSize = 8192
+  audio.node.connect(a)
+  const d = new Float32Array(a.fftSize)
+  let peak = 0
+  for (const end = performance.now() + ms; performance.now() < end;) {
+    await new Promise((r) => setTimeout(r, 100))
+    a.getFloatTimeDomainData(d)
+    peak = d.reduce((m, v) => Math.max(m, Math.abs(v)), peak)
+  }
+  audio.node.disconnect(a)
+  return peak
+}, ms)
+
+/** Counts pixels of a frame per area and colour: [light ink on the staff, notes in the waterfall, white keys]. */
+const picture = (p) => p.evaluate(() => {
+  const { stage } = window.staveflow, { gl, layout: l } = stage
+  stage.draw(performance.now())
+  const count = (y0, y1, match) => {
+    const d = new Uint8Array(l.width * (y1 - y0) * 4)
+    gl.readPixels(0, l.height - y1, l.width, y1 - y0, gl.RGBA, gl.UNSIGNED_BYTE, d)
+    let n = 0
+    for (let i = 0; i < d.length; i += 4) if (match(d[i], d[i + 1], d[i + 2])) n++
+    return n
+  }
+  const blue = (r, g, b) => b > 190 && b - r > 80, orange = (r, g, b) => r > 190 && r - b > 80
+  return [
+    count(0, l.fall, (r, g, b) => r > 200 && g > 200 && b > 200),
+    count(l.fall, l.piano, (r, g, b) => blue(r, g, b) || orange(r, g, b)),
+    count(l.piano, l.height, (r, g, b) => r > 225 && g > 225 && b > 215),
+  ]
+})
+
+const near = (a, b, d, what) => assert.ok(Math.abs(a - b) <= d, `${what}: ${a} instead of ${b}`)
+
+const tests = {
+  async 'the library is there before the sound'() {
+    // A service worker would fetch past the gate
+    const p = await b.page({ serviceWorkers: 'block' })
+    let release
+    const gate = new Promise((r) => (release = r))
+    await p.route('**/*.sf2', async (r) => {
+      await gate
+      await r.continue()
+    })
+    await p.goto(`${b.url}?debug`)
+    await p.getByText('The Entertainer').waitFor()
+    await p.locator(id('loading')).waitFor()
+    // Playing already works: it begins when the sound is there
+    await p.locator(id('piece-1')).click()
+    await p.locator(id('play')).click()
+    await p.waitForTimeout(500)
+    assert.equal(await pos(p), 0)
+    release()
+    await p.waitForFunction(() => window.staveflow.model.core.playState().pos > 0.5)
+    assert.equal(await p.locator(id('loading')).count(), 0)
+  },
+
+  async 'every built-in piece opens, draws and sounds'() {
+    const p = await b.page()
+    await start(p)
+    assert.equal((await state(p)).pieces.length, 5)
+    for (let i = 0; i < 5; i++) {
+      await p.locator(id(`piece-${i}`)).click()
+      await p.evaluate((s) => window.staveflow.model.scrub(s), [5, 5, 5, 20, 231][i])
+      const [ink, notes, keys] = await picture(p)
+      assert.ok(ink > 2000 && notes > 2000 && keys > 50000, `piece ${i}: ${[ink, notes, keys]}`)
+      const from = await pos(p)
+      await p.locator(id('play')).click()
+      // Bluetooth headphones take almost a second to start
+      await p.waitForFunction((t) => window.staveflow.model.core.playState().pos > t, from)
+      assert.ok(await loudness(p, 700) > 0.02, `piece ${i} is silent`)
+      await p.locator(id('play')).click()
+      await p.waitForTimeout(1500)
+      assert.ok(await loudness(p, 300) < 0.003, `piece ${i} rings on after a pause`)
+      await p.locator(id('back')).click()
+    }
+  },
+
+  async 'playing, seeking, speed, loop, mute'() {
+    const p = await b.page()
+    await start(p)
+    await p.locator(id('piece-3')).click()
+    await p.locator(id('play')).click()
+    await p.waitForFunction(() => window.staveflow.model.core.playState().pos > 0.3)
+    const timed = () => p.evaluate(async () => {
+      const at = () => [performance.now() / 1000, window.staveflow.model.core.playState().pos]
+      const [t0, p0] = at()
+      await new Promise((r) => setTimeout(r, 1500))
+      const [t1, p1] = at()
+      return (p1 - p0) / (t1 - t0)
+    })
+    near(await timed(), 1, 0.04, 'speed 100%')
+    for (let i = 0; i < 10; i++) await p.getByRole('button', { name: 'Less: Speed' }).click()
+    assert.equal((await state(p)).play.speed, 50)
+    await p.waitForTimeout(500) // until the change is heard, also with Bluetooth
+    near(await timed(), 0.5, 0.03, 'speed 50%')
+
+    const bar = await p.locator(id('progress')).boundingBox()
+    await p.mouse.click(bar.x + bar.width / 2, bar.y + bar.height / 2)
+    const s = await state(p)
+    near(await pos(p), s.play.end / 2, 2, 'half of the piece')
+    assert.ok(s.play.playing, 'goes on after dragging')
+    await p.locator(id('measure')).click()
+    await p.getByRole('slider', { name: 'Measure' }).fill('99')
+    assert.equal((await state(p)).play.measure, 99)
+    await p.keyboard.press('Escape')
+    assert.equal((await state(p)).screen, 'play', 'Escape closes only the panel')
+
+    await p.keyboard.press('l')
+    await p.keyboard.press('ArrowRight')
+    await p.keyboard.press('l')
+    assert.equal((await state(p)).play.loop, 2)
+    await p.keyboard.press('ArrowLeft')
+    await p.keyboard.press('ArrowUp')
+    await p.keyboard.press('m')
+    await p.keyboard.press(']')
+    await p.keyboard.press('-')
+    const t = await state(p)
+    assert.deepEqual([t.play.speed, t.play.metronome, t.play.window, t.volume], [55, true, 2.4, 70])
+
+    await p.keyboard.press('m')
+    await p.keyboard.press('1')
+    await p.keyboard.press('2')
+    await p.waitForTimeout(1500) // until the last notes have faded
+    assert.ok(await loudness(p, 300) < 0.005, 'both hands muted')
+    await p.keyboard.press('Space')
+    assert.equal((await state(p)).play.playing, false)
+    // Staff: tap plays, drag moves
+    const c = await p.locator('canvas').boundingBox()
+    await p.mouse.click(c.x + 400, c.y + 60)
+    assert.equal((await state(p)).play.playing, true)
+    await p.keyboard.press('Home')
+    await p.keyboard.press('Space')
+    await p.mouse.move(c.x + 600, c.y + 60)
+    await p.mouse.down()
+    await p.mouse.move(c.x + 500, c.y + 60, { steps: 5 })
+    await p.mouse.up()
+    assert.ok(await pos(p) > 0.3, 'dragging the staff to the left moves on')
+  },
+
+  async 'imported files are kept, found again and deleted'() {
+    const c = await b.browser.newContext({ locale: 'en-US' })
+    let p = await b.page({}, c)
+    await start(p)
+    const file = (name, buffer = readFileSync(`${scores}minuet-in-g.mxl`)) =>
+      ({ name, mimeType: 'application/octet-stream', buffer })
+    const pick = (f) => p.locator('input[type=file]').setInputFiles(f)
+    await pick([file('Mine.mxl')])
+    await p.getByText('Imported “').waitFor()
+    await pick([file('Mine.mxl')])
+    await p.getByText('is already in the library').waitFor()
+    await pick([file('broken.mid', Buffer.from('not music'))])
+    await p.getByText('Import failed: Unknown format').waitFor()
+    assert.equal((await state(p)).pieces.length, 6)
+    // Dropped on the page
+    const data = [...readFileSync(`${scores}twinkle.musicxml`)]
+    await p.evaluate((data) => {
+      const d = new DataTransfer()
+      d.items.add(new File([new Uint8Array(data)], '小星星.musicxml'))
+      dispatchEvent(new DragEvent('drop', { dataTransfer: d, bubbles: true, cancelable: true }))
+    }, data)
+    await p.waitForFunction(() => window.staveflow.model.state.pieces.length === 7)
+    await p.waitForTimeout(200)
+
+    await p.reload()
+    await p.waitForFunction(() => window.staveflow?.model.state.pieces.length === 7)
+    await p.locator(id('piece-5')).click()
+    await p.locator(id('play')).click()
+    assert.ok(await loudness(p, 700) > 0.02)
+    await p.locator(id('back')).click()
+    await p.getByRole('button', { name: 'Delete “' }).first().click()
+    await p.getByRole('dialog').getByRole('button', { name: 'Delete' }).click()
+    await p.getByText('Removed from the library').waitFor()
+    await p.reload()
+    await p.waitForFunction(() => window.staveflow?.model.state.pieces.length === 6)
+
+    // Without a network, from the second visit on
+    await p.evaluate(() => navigator.serviceWorker.ready)
+    await c.setOffline(true)
+    p = await b.page({}, c)
+    await start(p)
+    assert.equal((await state(p)).pieces.length, 6)
+    await p.locator(id('piece-0')).click()
+    await p.locator(id('play')).click()
+    assert.ok(await loudness(p, 700) > 0.02, 'sounds offline')
+    await c.close()
+  },
+
+  async 'free play with mouse, keyboard and fingers'() {
+    const p = await b.page({ hasTouch: true, viewport: { width: 1200, height: 800 } })
+    await start(p)
+    await p.getByRole('button', { name: 'Free play' }).click()
+    const c = await p.locator('canvas').boundingBox()
+    const held = () => p.evaluate(() => [...window.staveflow.model.core.keys()].flatMap((v, k) => (v ? [k] : [])))
+    const x = (white) => c.x + (white + 0.5) * (c.width / 24), y = c.y + c.height * 0.95
+    await p.mouse.move(x(0), y)
+    await p.mouse.down()
+    assert.deepEqual(await held(), [48])
+    assert.ok(await loudness(p, 400) > 0.02)
+    await p.mouse.move(x(1), y) // slides to the next key
+    assert.deepEqual(await held(), [50])
+    await p.mouse.up()
+    assert.deepEqual(await held(), [])
+
+    const cdp = await p.context().newCDPSession(p)
+    const touch = (type, points) => cdp.send('Input.dispatchTouchEvent', {
+      type, touchPoints: points.map((w, id) => ({ x: x(w), y, id })),
+    })
+    await touch('touchStart', [7])
+    await touch('touchStart', [7, 9, 11])
+    assert.deepEqual(await held(), [60, 64, 67])
+    await touch('touchEnd', [])
+    assert.deepEqual(await held(), [])
+
+    await p.keyboard.down('q')
+    await p.keyboard.down('e')
+    assert.deepEqual(await held(), [60, 64])
+    await p.keyboard.up('q')
+    await p.keyboard.press('ArrowRight')
+    await p.keyboard.up('e')
+    assert.deepEqual(await held(), [])
+    await p.keyboard.press('Space')
+    await p.keyboard.press('Tab')
+    await p.keyboard.press('PageUp')
+    const { free } = await state(p)
+    assert.deepEqual([free.base, free.sustain, free.metronome, free.bpm], [60, true, true, 95])
+    assert.ok((await picture(p))[1] > 500, 'notes rise from the keys')
+    await p.keyboard.press('Backspace')
+    assert.equal((await state(p)).free.hasNotes, false)
+    await p.keyboard.press('Escape')
+    assert.equal((await state(p)).screen, 'library')
+  },
+
+  async 'MIDI keyboard: permission on use, hot plug, velocity, sustain'() {
+    const p = await b.page()
+    // A stand-in for the browser's MIDI, because there is no keyboard here
+    await p.addInitScript(() => {
+      window.asked = 0
+      const access = { inputs: new Map(), onstatechange: null }
+      navigator.requestMIDIAccess = async () => (window.asked++, access)
+      navigator.permissions.query = async () => ({ state: 'prompt' })
+      window.plug = (name) => {
+        access.inputs.set(name, { id: name, name, state: 'connected' })
+        access.onstatechange()
+      }
+      window.unplug = (name) => {
+        access.inputs.delete(name)
+        access.onstatechange()
+      }
+      window.midi = (name, ...d) => access.inputs.get(name).onmidimessage({ data: new Uint8Array(d) })
+    })
+    await start(p)
+    await p.keyboard.press('f')
+    assert.equal(await p.evaluate(() => window.asked), 0)
+    await p.locator(id('midi')).click()
+    await p.getByText('No MIDI keyboard').waitFor()
+    await p.evaluate(() => window.plug('Piano One'))
+    await p.getByText('MIDI connected: Piano One').waitFor()
+    await p.evaluate(() => {
+      window.midi('Piano One', 0x90, 60, 20)
+      window.midi('Piano One', 0xb0, 64, 127)
+    })
+    await p.waitForFunction(() => window.staveflow.model.state.free.sustain)
+    const soft = await loudness(p, 400)
+    await p.evaluate(() => window.midi('Piano One', 0x90, 64, 120))
+    const loud = await loudness(p, 400)
+    assert.ok(soft > 0.0005 && loud > soft * 2, `soft ${soft}, loud ${loud}`)
+    await p.evaluate(() => window.unplug('Piano One'))
+    await p.getByText('MIDI device disconnected').waitFor()
+    assert.ok(await p.evaluate(() => window.staveflow.model.core.keys().every((k) => k === 0)))
+  },
+
+  async 'usable with the Tab key, language is remembered, hidden pages are quiet'() {
+    const p = await b.page({ viewport: { width: 390, height: 844 } })
+    await start(p)
+    await p.keyboard.press('Tab')
+    await p.keyboard.press('Tab')
+    await p.keyboard.press('Tab')
+    await p.keyboard.press('Enter') // the language button
+    assert.equal((await state(p)).chinese, true)
+    await p.getByRole('button', { name: '自由演奏' }).waitFor()
+    await p.reload()
+    await p.getByRole('button', { name: '自由演奏' }).waitFor()
+    await p.waitForFunction(() => window.staveflow)
+    await p.keyboard.press('ArrowDown')
+    await p.keyboard.press('ArrowDown')
+    await p.keyboard.press('Enter')
+    assert.equal((await state(p)).play.title, 'Minuet in G major, BWV Anh. 114')
+    await p.keyboard.press('Space')
+    await p.waitForFunction(() => window.staveflow.model.core.playState().pos > 0.3)
+    await p.evaluate(() => {
+      Object.defineProperty(document, 'hidden', { value: true, configurable: true })
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    assert.equal((await state(p)).play.playing, false)
+    await p.waitForFunction(() => window.staveflow.model.audio.ctx.state === 'suspended')
+    await p.evaluate(() => delete document.hidden)
+    await p.keyboard.press('Space')
+    const from = await pos(p)
+    await p.waitForFunction((from) => window.staveflow.model.core.playState().pos > from + 0.3, from)
+  },
+}
+
+let failed = 0
+const only = process.argv[2]
+const names = Object.keys(tests).filter((n) => !only || n.includes(only))
+// Two at a time: enough to be quick, few enough for the sound to keep up on a busy machine
+await Promise.all([0, 1].map(async () => {
+  for (let n; (n = names.shift());) {
+    const t = Date.now()
+    try {
+      await tests[n]()
+      console.log(`ok    ${n} (${((Date.now() - t) / 1000).toFixed(1)} s)`)
+    } catch (e) {
+      failed++
+      console.log(`FAIL  ${n}\n${e.stack}`)
+    }
+  }
+}))
+for (const p of b.problems) console.log(`error in the page: ${p}`)
+for (const u of b.outside) console.log(`request to another server: ${u}`)
+await b.close()
+process.exitCode = failed || b.problems.length || b.outside.length ? 1 : 0

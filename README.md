@@ -2,7 +2,7 @@
 
 English | [简体中文](README.zh-CN.md)
 
-A piano score player for the terminal: a scrolling staff on top, a waterfall in the middle, and an 88-key piano below, all in sync with the sound.
+A piano score player for the terminal, the iPad and the browser: a scrolling staff on top, a waterfall in the middle, and an 88-key piano below, all in sync with the sound.
 
 ![Staveflow playing measure 48 of Chopin's Nocturne in C minor, Op. 48 No. 1](docs/screenshot.png)
 
@@ -13,6 +13,20 @@ A piano score player for the terminal: a scrolling staff on top, a waterfall in 
 - **Single binary**: the piano sound, music font and built-in pieces are all included.
 
 The interface is in English by default. Press `l` in the library to switch between English and Chinese; your choice is remembered. Use `--lang en` or `--lang zh` to choose for a single run.
+
+## Three ways to use it
+
+| | For | Get it |
+|---|---|---|
+| **Terminal** | Mac, in a terminal window | [Install](#install-and-run) |
+| **iPad app** | Jailbroken or sideloaded iPads and iPhones, with touch and MIDI keyboards | [Guide](ios/README.md) |
+| **Web app** | Any computer, tablet or phone with a modern browser | [Guide](web/README.md) |
+
+All three use the same engine and have the same features. The rest of this page is about the terminal version.
+
+| iPad app | Web app |
+|---|---|
+| [![Staveflow on an iPad](docs/ipad.png)](ios/README.md) | [![Staveflow in a browser](docs/web.png)](web/README.md) |
 
 ## Install and run
 
@@ -120,6 +134,8 @@ If your terminal does support images but was not detected, run `staveflow --grap
 cargo test --release
 cargo run --release --example snapshot -- 4 /tmp/nocturne 3 231   # export staff PNGs and a WAV without a terminal
 ```
+
+The iPad app is in [`ios/`](ios/README.md#build) and the web app in [`web/`](web/README.md#build). They use the same Rust code, so changes in `src/` affect all three.
 
 ### Releasing
 
