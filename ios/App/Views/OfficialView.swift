@@ -4,24 +4,25 @@ import SwiftUI
 struct OfficialView: View {
     @ObservedObject var model: AppModel
 
-    /// Pieces of one collection.
-    private struct Group: Identifiable {
-        var id: String { pieces[0].id }
-        var title: String
-        var pieces: [OfficialPiece]
+    /// A piece, below the name of its collection if it is the first one there.
+    private struct Row: Identifiable {
+        var id: String { piece.id }
+        var title: String?
+        var piece: OfficialPiece
     }
 
-    private var groups: [Group] {
-        var all: [Group] = []
-        for p in model.foundOfficial {
+    /// Not nested by collection: a lazy stack does not redraw the rows of an inner `ForEach`.
+    private var rows: [Row] {
+        var last = ""
+        return model.foundOfficial.map { p in
             let title = "\(p.composer) · \(p.collection)"
-            if all.last?.title == title { all[all.count - 1].pieces.append(p) } else { all.append(Group(title: title, pieces: [p])) }
+            defer { last = title }
+            return Row(title: title == last ? nil : title, piece: p)
         }
-        return all
     }
 
     var body: some View {
-        let groups = groups
+        let rows = rows
         VStack(spacing: 0) {
             HStack(spacing: 12) {
                 Text(tr("Official library", "官方曲库")).font(.headline)
@@ -45,13 +46,15 @@ struct OfficialView: View {
             }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 4) {
-                    ForEach(groups) { g in
-                        Text(g.title).font(.subheadline.weight(.semibold)).foregroundColor(.accent)
-                            .padding(.horizontal, 12).padding(.top, 14)
-                            .accessibilityAddTraits(.isHeader)
-                        ForEach(g.pieces, content: row)
+                    ForEach(rows) { r in
+                        if let title = r.title {
+                            Text(title).font(.subheadline.weight(.semibold)).foregroundColor(.accent)
+                                .padding(.horizontal, 12).padding(.top, 14)
+                                .accessibilityAddTraits(.isHeader)
+                        }
+                        row(r.piece)
                     }
-                    if groups.isEmpty, model.officialProblem == nil {
+                    if rows.isEmpty, model.officialProblem == nil {
                         Text(!model.official.isEmpty ? tr("Nothing found", "没有找到")
                             : model.officialLoading ? tr("Loading the list…", "正在载入列表…")
                             : tr("There are no pieces yet.", "还没有乐曲。"))
