@@ -254,6 +254,85 @@ fn scrubbing_suspends_playback() {
     assert!(t.state().playing && (t.state().pos - 40.5).abs() < 0.03);
 }
 
+/// 全屏读谱：排版、跟着播放走、翻看别处、点谱面、换大小。
+#[test]
+fn reading_follows_playback_and_taps_move_it() {
+    let mut t = T::new("read");
+    let app = t.app;
+    let reading = || unsafe {
+        let mut r = std::mem::MaybeUninit::<SFReading>::uninit();
+        assert!(sf_reading(app, r.as_mut_ptr()));
+        r.assume_init()
+    };
+    unsafe {
+        assert_eq!(sf_read_layout(app, 800.0, 600.0, 8.0, true), 0.0);
+        assert!(sf_open(app, 0));
+        assert!(!sf_sheet(app, null_mut()) && !sf_reading(app, null_mut()));
+        assert_eq!(sf_read_layout(app, 0.0, 600.0, 8.0, true), 0.0);
+        assert_eq!(sf_read_layout(app, 500.0, 420.0, 8.0, true), 8.0);
+        let mut s = std::mem::MaybeUninit::<SFSheet>::uninit();
+        assert!(sf_sheet(app, s.as_mut_ptr()));
+        let s = s.assume_init();
+        let systems = std::slice::from_raw_parts(s.systems, s.system_count);
+        let all: u32 = systems.iter().map(|s| s.count).sum();
+        assert_eq!(all as usize, s.prim_count);
+        assert!(
+            systems
+                .windows(2)
+                .all(|w| w[0].first + w[0].count == w[1].first)
+        );
+
+        let r = reading();
+        assert!(r.paged && r.cursor && r.following);
+        assert!(r.page == 0 && r.page_count > 1, "{} 行", s.system_count);
+        let places = std::slice::from_raw_parts(r.places, r.place_count);
+        assert!(places.len() < s.system_count && places[0].system == 0);
+        // 点第二行：播放位置跳到那一行开头，跳走再点也会跟过来
+        let (x, y) = (places[1].x, places[1].y);
+        assert!(sf_read_tap(app, x, y));
+        let at = t.state().pos;
+        assert!(at > 0.0);
+        sf_update(app, 1.0, 0.0);
+        let r = reading();
+        assert!(r.cursor_top < y && r.cursor_bottom > y && r.cursor_x > x);
+        assert!(!sf_read_tap(app, x, 1e6));
+
+        // 翻到别处不会被拉回来，再按播放就回来
+        sf_read_turn(app, 1, false);
+        t.play_for(0.5, 0.0);
+        let r = reading();
+        assert!(!r.following && r.page == 1);
+        sf_play(app, true);
+        t.play_for(0.5, 0.0);
+        let r = reading();
+        assert!(r.following && r.page == 0 && t.state().pos > at);
+
+        sf_read_paged(app, false);
+        let scroll = reading();
+        assert!(!scroll.paged && scroll.following && scroll.cursor);
+        sf_read_drag(app, -40.0);
+        sf_read_drag(app, f32::NAN);
+        sf_read_release(app, -10.0);
+        assert!(sf_busy(app) && !reading().following);
+        sf_read_follow(app);
+        assert!(reading().following);
+
+        // 一直播到换行，游标的高度不变
+        let height = reading().cursor_top;
+        let end = t.state().pos + 12.0;
+        while t.state().pos < end {
+            t.play_for(0.1, 0.0);
+            assert_eq!(reading().cursor_top, height);
+        }
+        assert!(sf_read_layout(app, 400.0, 500.0, 8.0, true) > 0.0);
+        assert!(!reading().paged, "换大小不改变模式");
+        sf_read_close(app);
+        assert!(!sf_reading(app, null_mut()));
+        sf_read_turn(app, 1, true);
+        sf_read_follow(app);
+    }
+}
+
 #[test]
 fn mute_silences_one_hand() {
     let mut t = T::new("mute");

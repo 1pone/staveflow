@@ -3,13 +3,78 @@ import StaveflowCore
 import SwiftUI
 import UIKit
 
-/// Staff, waterfall and piano in one Metal layer, with all their gestures.
-final class StageView: UIView {
+/// A Metal layer that draws frames as long as something moves.
+class FrameView: UIView {
     override class var layerClass: AnyClass { CAMetalLayer.self }
 
-    private let model: AppModel
-    private let renderer: Renderer
-    private var link: CADisplayLink?
+    let model: AppModel
+    let renderer: Renderer
+    private(set) var link: CADisplayLink?
+    let stats = FrameStats()
+
+    init(model: AppModel, renderer: Renderer) {
+        self.model = model
+        self.renderer = renderer
+        super.init(frame: .zero)
+        isMultipleTouchEnabled = true
+        isOpaque = true
+        let l = layer as! CAMetalLayer
+        l.device = renderer.device
+        l.pixelFormat = .bgra8Unorm
+        // The palette is sRGB; without this wide-gamut screens would oversaturate it
+        l.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
+        l.framebufferOnly = true
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        link?.invalidate()
+        link = nil
+        guard let window else {
+            // The next view may already be there
+            if model.stage === self { (model.stage, model.wakeStage) = (nil, nil) }
+            return
+        }
+        contentScaleFactor = window.screen.scale
+        let l = CADisplayLink(target: Weak(self), selector: #selector(Weak.frame))
+        let fps = Float(window.screen.maximumFramesPerSecond)
+        l.preferredFrameRateRange = CAFrameRateRange(minimum: min(60, fps), maximum: fps, preferred: fps)
+        l.add(to: .main, forMode: .common)
+        link = l
+        model.stage = self
+        model.wakeStage = { [weak self] in self?.link?.isPaused = false }
+        setNeedsLayout()
+    }
+
+    /// CADisplayLink retains its target.
+    private final class Weak: NSObject {
+        weak var view: FrameView?
+        init(_ v: FrameView) { view = v }
+        @objc func frame(_ l: CADisplayLink) { view?.frame(l) }
+    }
+
+    func frame(_ l: CADisplayLink) {}
+
+    /// `make` prepares the frame and returns what encodes it.
+    func present(_ l: CADisplayLink, since t0: Double,
+                 _ make: () -> (MTLTexture, @escaping (MTLCommandBuffer) -> Void) -> Void) {
+        let encode = make()
+        let t1 = CACurrentMediaTime()
+        // Waiting for a free drawable is not work, so it is left out of the CPU time
+        guard let d = (layer as! CAMetalLayer).nextDrawable() else {
+            l.isPaused = false
+            return
+        }
+        let t2 = CACurrentMediaTime()
+        encode(d.texture) { $0.present(d) }
+        stats.add(cpu: CACurrentMediaTime() - t2 + t1 - t0, gpu: renderer.gpuSeconds, at: l.timestamp)
+    }
+}
+
+/// Staff, waterfall and piano, with all their gestures.
+final class StageView: FrameView {
     private var layout = StageLayout(points: .zero, scale: 2, free: false)
     private var keyboard = KeyboardView(first: 0, count: 52)
     private var geometry: SFGeometry?
@@ -22,7 +87,6 @@ final class StageView: UIView {
     private var folded: Bool
     private var foldStart: Double?
     static let foldSeconds = 0.28
-    let stats = FrameStats()
 
     private struct Finger {
         enum Area { case staff, fall, piano }
@@ -38,18 +102,8 @@ final class StageView: UIView {
     init(model: AppModel, renderer: Renderer, panel: CGFloat = 0, folded: Bool = false) {
         self.panel = panel
         self.folded = folded
-        self.model = model
-        self.renderer = renderer
-        super.init(frame: .zero)
-        isMultipleTouchEnabled = true
-        isOpaque = true
+        super.init(model: model, renderer: renderer)
         accessibilityIdentifier = "stage"
-        let l = layer as! CAMetalLayer
-        l.device = renderer.device
-        l.pixelFormat = .bgra8Unorm
-        // The palette is sRGB; without this wide-gamut screens would oversaturate it
-        l.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
-        l.framebufferOnly = true
         renderer.header = { [model] m in
             var n = 0, w: Float = 0
             let p = sf_header(model.app, m, &n, &w)
@@ -61,31 +115,6 @@ final class StageView: UIView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
-
-    override func didMoveToWindow() {
-        super.didMoveToWindow()
-        link?.invalidate()
-        link = nil
-        guard let window else {
-            model.wakeStage = nil
-            return
-        }
-        contentScaleFactor = window.screen.scale
-        let l = CADisplayLink(target: Weak(self), selector: #selector(Weak.frame))
-        let fps = Float(window.screen.maximumFramesPerSecond)
-        l.preferredFrameRateRange = CAFrameRateRange(minimum: min(60, fps), maximum: fps, preferred: fps)
-        l.add(to: .main, forMode: .common)
-        link = l
-        model.wakeStage = { [weak self] in self?.link?.isPaused = false }
-        setNeedsLayout()
-    }
-
-    /// CADisplayLink retains its target.
-    private final class Weak: NSObject {
-        weak var view: StageView?
-        init(_ v: StageView) { view = v }
-        @objc func frame(_ l: CADisplayLink) { view?.frame(l) }
-    }
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -116,22 +145,16 @@ final class StageView: UIView {
         if t == 1 { foldStart = nil }
     }
 
-    private func frame(_ l: CADisplayLink) {
+    override func frame(_ l: CADisplayLink) {
         let t0 = CACurrentMediaTime()
         // Keep going for what is under the fingers as well
         if !model.advance(to: l.targetTimestamp) && touches.isEmpty && foldStart == nil { l.isPaused = true }
         animateFold(l.targetTimestamp)
         guard layout.size.width > 0 else { return }
-        let f = makeFrame(host: l.targetTimestamp)
-        let t1 = CACurrentMediaTime()
-        // Waiting for a free drawable is not work, so it is left out of the CPU time
-        guard let d = (layer as! CAMetalLayer).nextDrawable() else {
-            l.isPaused = false
-            return
+        present(l, since: t0) {
+            let f = makeFrame(host: l.targetTimestamp)
+            return { [renderer] in _ = renderer.render(f, to: $0, present: $1) }
         }
-        let t2 = CACurrentMediaTime()
-        renderer.render(f, to: d.texture) { $0.present(d) }
-        stats.add(cpu: CACurrentMediaTime() - t2 + t1 - t0, gpu: renderer.gpuSeconds, at: l.timestamp)
     }
 
     private func makeFrame(host: Double) -> StageFrame {

@@ -1,11 +1,12 @@
 //! 读谱演奏的状态，行为与终端版 src/app.rs 一致；多了触摸拖动和输出延迟的处理。
 
 use crate::clock::Clock;
-use crate::ffi::{SFBlock, SFPrim};
+use crate::ffi::{SFBlock, SFPrim, SFSystem};
 use staveflow::{
     audio::{self, Cmd},
     engrave::Engraving,
     keys::{self, Keyboard},
+    reader::Reader,
     score::{Score, TimeMap},
 };
 use std::rc::Rc;
@@ -28,6 +29,13 @@ impl Link {
 /// 整个键盘按 312 列排：每个白键 6 列、黑键 4 列，与终端版的比例一致。
 pub fn keyboard() -> Keyboard {
     Keyboard::fit(crate::ffi::UNITS, 21, 108)
+}
+
+/// 全屏读谱，以及交给界面的一份图元。
+pub struct Reading {
+    pub reader: Reader,
+    pub prims: Vec<SFPrim>,
+    pub systems: Vec<SFSystem>,
 }
 
 pub struct Player {
@@ -54,6 +62,7 @@ pub struct Player {
     serial: u64,
     /// 拖动中；值为拖动前是否在播放
     scrub: Option<bool>,
+    pub reading: Option<Reading>,
     last: f64,
     link: Link,
 }
@@ -103,6 +112,7 @@ impl Player {
             loop_a: None,
             looped: None,
             scrub: None,
+            reading: None,
             last: 0.0,
             score,
             link,
@@ -124,6 +134,7 @@ impl Player {
         }
         self.playing = on;
         if on {
+            self.follow();
             if self.pos >= self.end - 0.01 {
                 self.pos = 0.0;
             }
@@ -140,6 +151,7 @@ impl Player {
         } else {
             0.0
         };
+        self.follow();
         if self.scrub.is_none() {
             self.transport([Cmd::Seek(self.pos)]);
         }
@@ -202,8 +214,51 @@ impl Player {
         }
     }
 
+    /// 打开全屏读谱，或换了大小后重排。size 和 space 是像素；返回实际用的线间距。
+    pub fn read(&mut self, size: (f32, f32), space: f32, paged: bool) -> f32 {
+        let reader = match self.reading.take() {
+            Some(mut r) => {
+                r.reader.resize(&self.score, size, space);
+                r.reader
+            }
+            None => {
+                let tick = self.tm.tick(self.pos);
+                Reader::new(&self.score, size, space, paged, tick)
+            }
+        };
+        let sheet = &reader.sheet;
+        let space = reader.sp;
+        self.reading = Some(Reading {
+            prims: sheet.prims.iter().map(SFPrim::from).collect(),
+            systems: sheet
+                .systems
+                .iter()
+                .map(|s| SFSystem {
+                    first: s.prims.start as u32,
+                    count: s.prims.len() as u32,
+                })
+                .collect(),
+            reader,
+        });
+        space
+    }
+
+    /// 用户动了播放位置，谱面跟过去。
+    fn follow(&mut self) {
+        if let Some(r) = &mut self.reading {
+            r.reader.follow();
+        }
+    }
+
     /// 推进到时刻 host 应该看到的位置。
     pub fn update(&mut self, host: f64, latency: f64) {
+        self.advance(host, latency);
+        if let Some(r) = &mut self.reading {
+            r.reader.update(host, self.tm.tick(self.pos));
+        }
+    }
+
+    fn advance(&mut self, host: f64, latency: f64) {
         let dt = (host - self.last).clamp(0.0, 0.1);
         self.last = host;
         if !self.playing {

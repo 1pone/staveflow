@@ -69,7 +69,8 @@ vertex StaffOut staff_vertex(uint v [[vertex_id]], uint i [[instance_id]],
     case 0: {
         GlyphEntry g = glyphs[p.atlas];
         float2 at = float2(X(p.a[0]), Y(p.a[1]));
-        float k = u.sp * p.a[2];
+        // Only the brace of the reading view stretches upwards by a[3]
+        float2 k = u.sp * p.a[2] * float2(1, p.a[3] > 0 ? p.a[3] : 1);
         lo = at + g.box.xy * k;
         hi = at + g.box.zw * k;
         o.uv = mix(g.uv.xy, g.uv.zw, c);

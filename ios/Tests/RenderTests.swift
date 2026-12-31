@@ -46,11 +46,15 @@ final class RenderTests: XCTestCase {
     }
 
     private func draw(_ r: Renderer, _ f: StageFrame) throws -> Picture {
-        let (w, h) = (Int(f.layout.size.width), Int(f.layout.size.height))
+        try draw(r, f.layout.size) { r.render(f, to: $0) }
+    }
+
+    private func draw(_ r: Renderer, _ size: CGSize, _ render: (MTLTexture) -> MTLCommandBuffer?) throws -> Picture {
+        let (w, h) = (Int(size.width), Int(size.height))
         let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: w, height: h, mipmapped: false)
         d.usage = [.renderTarget, .shaderRead]
         let t = try XCTUnwrap(r.device.makeTexture(descriptor: d))
-        let c = try XCTUnwrap(r.render(f, to: t))
+        let c = try XCTUnwrap(render(t))
         c.waitUntilCompleted()
         XCTAssertNil(c.error)
         var b = [UInt8](repeating: 0, count: w * h * 4)
@@ -127,6 +131,43 @@ final class RenderTests: XCTestCase {
         }
     }
 
+    func testFullScreenScore() throws {
+        let r = try renderer()
+        XCTAssertTrue(sf_open(app, 4))
+        var g = SFGeometry()
+        XCTAssertTrue(sf_geometry(app, &g))
+        r.load(g)
+        let size = CGSize(width: 1000, height: 1400)
+        for paged in [true, false] {
+            let space = sf_read_layout(app, 1000, 1400, 9, paged)
+            XCTAssertEqual(space, 9)
+            var s = SFSheet()
+            XCTAssertTrue(sf_sheet(app, &s))
+            r.load(sheet: s)
+            sf_seek(app, 100)
+            var p = SFPlayState(), reading = SFReading()
+            for t in [1.0, 2, 3] { sf_update(app, t, 0) } // it has arrived
+            XCTAssertTrue(sf_play_state(app, &p) && sf_reading(app, &reading))
+            XCTAssertTrue(reading.cursor)
+            let picture = try draw(r, size) {
+                r.render(ReadFrame(size: size, space: CGFloat(space), reading: reading, tick: p.tick), to: $0)
+            }
+            try picture.save(paged ? "read-page" : "read-scroll")
+            // Lines from top to bottom, and the red cursor where the engine says
+            for y in stride(from: 0, to: 1400, by: 350) {
+                let part = CGRect(x: 0, y: y, width: 1000, height: 350)
+                XCTAssertGreaterThan(picture.count(part) { r, g, b in r > 200 && g > 200 && b > 200 }, 1500, "\(y)")
+            }
+            let x = CGFloat(reading.cursor_x * space), top = CGFloat(reading.cursor_top * space)
+            let height = CGFloat((reading.cursor_bottom - reading.cursor_top) * space)
+            let line = picture.count(CGRect(x: x - 3, y: top, width: 6, height: height)) { r, g, b in r > 180 && g < 130 && b < 130 }
+            XCTAssertGreaterThan(line, Int(height / 2))
+        }
+        sf_read_close(app)
+        var reading = SFReading()
+        XCTAssertFalse(sf_reading(app, &reading))
+    }
+
     func testFreePlayShowsNotes() throws {
         let r = try renderer()
         sf_open_free_play(app)
@@ -185,6 +226,8 @@ final class RenderTests: XCTestCase {
         XCTAssertEqual(RootController.key(.keyboard2), .char("2"))
         XCTAssertEqual(RootController.key(.keyboardCloseBracket), .char("]"))
         XCTAssertEqual(RootController.key(.keyboardSpacebar), .space)
+        XCTAssertEqual(RootController.key(.keyboardComma), .char(","))
+        XCTAssertEqual(RootController.key(.keyboardComma, shift: true), .char("<"))
         XCTAssertNil(RootController.key(.keyboardF5))
         XCTAssertNil(RootController.key(.keyboardTab), "handled as a command")
         XCTAssertEqual(sf_typing_offset(UnicodeScalar("z").value), 0)

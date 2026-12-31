@@ -68,6 +68,43 @@ pub struct SFBlock {
 const _: () = assert!(size_of::<SFPrim>() == 48 && size_of::<SFBlock>() == 32);
 
 #[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct SFSystem {
+    pub first: u32,
+    pub count: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct SFPlace {
+    pub system: u32,
+    pub x: f32,
+    pub y: f32,
+}
+
+#[repr(C)]
+pub struct SFSheet {
+    pub prims: *const SFPrim,
+    pub prim_count: usize,
+    pub systems: *const SFSystem,
+    pub system_count: usize,
+}
+
+#[repr(C)]
+pub struct SFReading {
+    pub places: *const SFPlace,
+    pub place_count: usize,
+    pub cursor_x: f32,
+    pub cursor_top: f32,
+    pub cursor_bottom: f32,
+    pub page: u32,
+    pub page_count: u32,
+    pub cursor: bool,
+    pub following: bool,
+    pub paged: bool,
+}
+
+#[repr(C)]
 pub struct SFGeometry {
     pub prims: *const SFPrim,
     pub prim_count: usize,

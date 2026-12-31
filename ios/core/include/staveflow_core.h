@@ -256,6 +256,59 @@ void sf_scrub_begin(SFApp *app);
 void sf_scrub_to(SFApp *app, double seconds);
 void sf_scrub_to_x(SFApp *app, float scroll_x);
 void sf_scrub_end(SFApp *app);
+
+// ---- Reading the score full screen ----
+// The piece is broken into lines, which are shown as one long strip or as pages. It keeps to the
+// playing position until the user looks elsewhere; starting to play or moving the position brings
+// it back. Sizes are pixels, everything else staff spaces from the top left of the view.
+
+typedef struct {
+    uint32_t first, count; // its primitives
+} SFSystem;
+
+typedef struct {
+    // In coordinates of their line: x from its left end, y = 0 is the top line of the treble
+    // staff. Staves and brace are included; the height of the brace equals its y.
+    const SFPrim *prims;
+    size_t prim_count;
+    const SFSystem *systems;
+    size_t system_count;
+} SFSheet;
+
+typedef struct {
+    uint32_t system;
+    float x, y; // where the origin of the line is
+} SFPlace;
+
+typedef struct {
+    const SFPlace *places; // the lines in sight, valid until the next call
+    size_t place_count;
+    float cursor_x, cursor_top, cursor_bottom;
+    uint32_t page, page_count;
+    bool cursor; // it is in sight
+    bool following;
+    bool paged;
+} SFReading;
+
+// A comfortable staff space for a view that is `width` points wide, in points.
+float sf_read_space(float width);
+// Starts reading, or lays out again after a change of size, staying at the same measure. Returns
+// the staff space used, which is smaller than `space` if a line would not fit. `paged` only
+// counts at the start. Ends the validity of the last SFSheet.
+float sf_read_layout(SFApp *app, float width, float height, float space, bool paged);
+void sf_read_close(SFApp *app);
+bool sf_sheet(const SFApp *app, SFSheet *out);
+// As of the last sf_update.
+bool sf_reading(SFApp *app, SFReading *out);
+void sf_read_paged(SFApp *app, bool paged);
+// A page, or in the strip a screenful or a single line, forward (1) or back (-1).
+void sf_read_turn(SFApp *app, int32_t delta, bool line);
+// Dragging the strip; `speed` is that of the finger when it leaves, per second. Down is positive.
+void sf_read_drag(SFApp *app, float dy);
+void sf_read_release(SFApp *app, float speed);
+void sf_read_follow(SFApp *app);
+// Moves the playing position to the note at this point. False if there is no music.
+bool sf_read_tap(SFApp *app, float x, float y);
 void sf_set_speed(SFApp *app, double speed); // 0.2...2
 void sf_set_window(SFApp *app, double seconds); // 1...12
 void sf_set_mute(SFApp *app, bool left_hand, bool mute);
