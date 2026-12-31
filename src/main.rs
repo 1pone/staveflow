@@ -1,9 +1,9 @@
 use anyhow::{Context, Result, bail};
 use crossterm::{
     event::{
-        self, DisableBracketedPaste, DisableFocusChange, EnableBracketedPaste, EnableFocusChange,
-        KeyboardEnhancementFlags as Flags, PopKeyboardEnhancementFlags,
-        PushKeyboardEnhancementFlags,
+        self, DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
+        EnableFocusChange, EnableMouseCapture, KeyboardEnhancementFlags as Flags,
+        PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
     },
     execute, queue,
     terminal::{
@@ -242,6 +242,7 @@ fn restore() {
     let _ = execute!(
         io::stdout(),
         PopKeyboardEnhancementFlags,
+        DisableMouseCapture,
         DisableFocusChange,
         DisableBracketedPaste,
         LeaveAlternateScreen,
@@ -279,9 +280,19 @@ fn run(graphics: &str, start: impl FnOnce(gfx::Mode, bool) -> App) -> Result<()>
     )))?;
     let mut app = start(mode, releases);
     let mut pacer = gfx::Pacer::default();
+    let mut mouse = false;
     while !app.quit {
         let t = Instant::now();
         app.update();
+        // 只在读谱时收鼠标，别处仍可以用它选字
+        if app.reading() != mouse {
+            mouse = !mouse;
+            if mouse {
+                execute!(io::stdout(), EnableMouseCapture)?;
+            } else {
+                execute!(io::stdout(), DisableMouseCapture)?;
+            }
+        }
         let cell = terminal::window_size()
             .ok()
             .filter(|w| w.width > 0 && w.height > 0 && w.columns > 0 && w.rows > 0)
