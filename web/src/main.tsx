@@ -20,7 +20,7 @@ async function start() {
     addEventListener(type, () => model.activate(), { capture: true, passive: true })
   }
   listenToKeyboard(model)
-  document.addEventListener('visibilitychange', () => document.hidden && model.deactivate())
+  document.addEventListener('visibilitychange', () => (document.hidden ? model.deactivate() : model.shown()))
   addEventListener('blur', () => model.releaseAll())
   // Safari would zoom the page
   addEventListener('gesturestart', (e) => e.preventDefault())
@@ -29,7 +29,7 @@ async function start() {
   options(model, stage)
 }
 
-/** For tests and measurements: ?open=<n>&seek=<s>, ?free, ?lang=en|zh, ?debug. */
+/** For tests and measurements: ?open=<n>&seek=<s>&read=page|scroll&zoom=<n>, ?free, ?lang=en|zh, ?debug. */
 function options(model: Model, stage: Stage) {
   const q = new URLSearchParams(location.search)
   if (q.has('debug')) Object.assign(window, { staveflow: { model, stage } })
@@ -39,6 +39,11 @@ function options(model: Model, stage: Stage) {
   if (q.has('open')) {
     model.open(Number(q.get('open')))
     if (q.has('seek')) model.scrub(Number(q.get('seek')))
+    if (q.has('read')) {
+      model.setPaged(q.get('read') === 'page')
+      model.setZoom(Number(q.get('zoom') ?? 1))
+      model.openReader()
+    }
   }
 }
 

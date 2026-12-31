@@ -171,6 +171,128 @@ const tests = {
     assert.ok(await pos(p) > 0.3, 'dragging the staff to the left moves on')
   },
 
+  async 'the score full screen: pages, strip, following, zoom'() {
+    const p = await b.page({ viewport: { width: 1000, height: 700 } })
+    await start(p)
+    await p.locator(id('piece-4')).click()
+    await p.locator(id('read')).click()
+    const reading = () => p.evaluate(() => window.staveflow.model.core.reading())
+    const read = async () => (await state(p)).read
+    /** Until pages and lines have stopped moving. */
+    const still = async () => {
+      await p.waitForTimeout(100)
+      await p.waitForFunction(() => {
+        const { core } = window.staveflow.model
+        return core.playState().playing || !core.busy()
+      })
+    }
+    const label = (n) => p.locator(id(n)).getAttribute('aria-label')
+    /** Light ink in the upper and the lower half, and red along the cursor. */
+    const ink = () => p.evaluate(() => {
+      const { stage } = window.staveflow, { gl, layout: l, reader } = stage
+      stage.draw(performance.now())
+      const count = (x, y, w, h, match) => {
+        const d = new Uint8Array(w * h * 4)
+        gl.readPixels(x, l.height - y - h, w, h, gl.RGBA, gl.UNSIGNED_BYTE, d)
+        let n = 0
+        for (let i = 0; i < d.length; i += 4) if (match(d[i], d[i + 1], d[i + 2])) n++
+        return n
+      }
+      const half = l.height >> 1, light = (r, g, b) => r > 200 && g > 200 && b > 200
+      const c = window.staveflow.model.core.reading().cursor
+      const [x, y, h] = [c.x, c.top, c.bottom - c.top].map((v) => Math.round(v * reader.space))
+      return [count(0, 0, l.width, half, light), count(0, half, l.width, half, light),
+        count(x - 3, y, 6, h, (r, g, b) => r > 180 && g < 130 && b < 130) / h]
+    })
+
+    // Pages: sides, wheel, swipe and keys turn them, the music stays
+    await still()
+    const [top, bottom, red] = await ink()
+    assert.ok(top > 2000 && bottom > 2000 && red > 0.5, `${[top, bottom, red]}`)
+    assert.ok((await read()).pages > 3)
+    const c = await p.locator('canvas').boundingBox()
+    await p.mouse.click(c.x + c.width - 10, c.y + 300)
+    assert.deepEqual([(await read()).page, (await read()).following], [1, false])
+    await p.mouse.wheel(0, 120)
+    await p.waitForFunction(() => window.staveflow.model.state.read.page === 2)
+    await still()
+    await p.mouse.move(c.x + 300, c.y + 300)
+    await p.mouse.down()
+    await p.mouse.move(c.x + 500, c.y + 310, { steps: 5 })
+    await p.mouse.up()
+    assert.equal((await read()).page, 1)
+    await p.keyboard.press('PageUp')
+    await p.keyboard.press('ArrowRight')
+    await p.keyboard.press('ArrowRight')
+    assert.deepEqual([(await read()).page, (await state(p)).play.measure], [2, 0])
+    await p.locator(id('follow')).click()
+    await still()
+    assert.deepEqual([(await read()).page, await p.locator(id('follow')).count()], [0, 0])
+
+    // A tap on the notes goes there
+    await p.keyboard.press('ArrowRight')
+    await still()
+    await p.mouse.click(c.x + 500, c.y + 100)
+    const { measure } = (await state(p)).play
+    assert.ok(measure > 3, `measure ${measure}`)
+    assert.deepEqual([(await read()).page, (await read()).following], [1, true])
+
+    // Another size, the same place
+    const { pages } = await read()
+    await p.locator(id('more')).click()
+    for (let i = 0; i < 4; i++) await p.getByRole('button', { name: 'More: Size' }).click()
+    await p.keyboard.press('Escape')
+    await still()
+    assert.ok((await read()).pages > pages && (await state(p)).readSize > 1.4)
+    assert.ok((await reading()).cursor)
+    assert.equal((await state(p)).play.measure, measure)
+    await p.setViewportSize({ width: 700, height: 900 })
+    await still()
+    assert.ok((await reading()).cursor)
+
+    // The strip: the line that is played stays at the same height
+    await p.locator(id('paged')).click()
+    assert.match(await label('paged'), /^Scrolling/)
+    await still()
+    const line = (await reading()).cursor.top
+    const seen = new Set()
+    for (let i = 0; i < 8; i++) {
+      await p.keyboard.press('.')
+      await p.waitForTimeout(50)
+      near((await reading()).cursor.top, line, 0.01, 'height of the cursor')
+      seen.add((await reading()).places.map((l) => l.system).join())
+    }
+    assert.ok(seen.size > 2, 'lines went by')
+    // Looking elsewhere while it plays
+    await p.keyboard.press('Space')
+    await p.mouse.move(c.x + 300, c.y + 300)
+    await p.mouse.wheel(0, 900)
+    await p.waitForTimeout(600)
+    assert.equal((await read()).following, false)
+    const away = (await reading()).places[0]
+    await p.waitForTimeout(600)
+    assert.deepEqual((await reading()).places[0], away, 'is left alone')
+    await p.keyboard.press('Enter')
+    await p.waitForTimeout(500)
+    near((await reading()).cursor.top, line, 0.01, 'back at the cursor')
+    await p.keyboard.press('Shift+Comma')
+    assert.equal((await state(p)).play.speed, 95)
+
+    // Out of the score, then out of the piece; how it was read is remembered
+    await p.locator(id('unread')).click()
+    assert.deepEqual([(await state(p)).reading, (await state(p)).play.playing], [false, true])
+    assert.equal(await p.evaluate(() => !!document.fullscreenElement), false)
+    await p.keyboard.press('f')
+    assert.match(await label('paged'), /^Scrolling/)
+    await p.keyboard.press('q')
+    assert.equal((await state(p)).screen, 'play')
+    await p.keyboard.press('q')
+    assert.equal((await state(p)).screen, 'library')
+    await p.reload()
+    await p.waitForFunction(() => window.staveflow)
+    assert.deepEqual([(await state(p)).readPaged, (await state(p)).readZoom > 1.4], [false, true])
+  },
+
   async 'imported files are kept, found again and deleted'() {
     const c = await b.browser.newContext({ locale: 'en-US' })
     let p = await b.page({}, c)

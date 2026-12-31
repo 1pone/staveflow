@@ -41,6 +41,13 @@ The first visit downloads the piano sound (about 7 MB compressed). After that th
 | Loop a passage | Click the loop button at the start, again at the end, and a third time to clear it |
 | Reset the speed | Click the percentage |
 
+**Reading the score full screen.** Click the arrows at the top right of a score to fill the screen with the staff, broken into lines like printed music. There are two ways to read; the button in the strip at the top switches between them, and the choice is remembered.
+
+- **Pages** (book). The cursor goes through the page line by line, then the page turns. Click the left or right edge, swipe, or turn the mouse wheel to turn it yourself.
+- **Scrolling** (scroll). The line that is played stays at the same height, and the music moves up by one line at its end. Drag or turn the mouse wheel to look elsewhere.
+
+If you look elsewhere while the piece plays, the score stays where you put it; *Back to the cursor* follows the music again. Click a note to go there. Pinch, or hold Ctrl and turn the mouse wheel, to change the size. Speed, volume and metronome are under *More*. With a mouse the browser goes full screen as well, and Esc leaves it. Bluetooth pedals that send arrow or page keys turn the pages.
+
 **Free play.** Play with the mouse, your fingers, or a computer or MIDI keyboard. For MIDI, click *Connect MIDI keyboard* and allow access; velocity and the sustain pedal work.
 
 **Keys** are the [same as in the terminal version](../README.md#usage), except `g` and `b`. In free play, ↑ ↓ change the volume, PgUp / PgDn the tempo, and Backspace clears the notes.
@@ -79,7 +86,7 @@ node test/shots.mjs          # screenshots into test/out/shots
 node test/safari.mjs <id of a booted iOS simulator>    # needs "Allow Remote Automation" in Safari
 ```
 
-`?open=<n>&seek=<seconds>`, `?free` and `?lang=en|zh` go straight to a screen; `?debug` gives the
+`?open=<n>&seek=<seconds>&read=page|scroll`, `?free` and `?lang=en|zh` go straight to a screen; `?debug` gives the
 tests access to the app as `window.staveflow`. Set `STAVEFLOW_SCORES_URL` while building to take the
 official library from another address; that server has to allow requests from other sites (CORS).
 

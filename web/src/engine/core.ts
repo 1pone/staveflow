@@ -58,6 +58,24 @@ export interface LiveGeometry {
   bottom: number
 }
 
+/** The lines of the full screen score. */
+export interface Sheet {
+  prims: Uint8Array<ArrayBuffer>
+  /** For every line its first primitive and their number. */
+  systems: Uint32Array<ArrayBuffer>
+}
+
+/** What of it is in sight, in staff spaces from the top left. */
+export interface Reading {
+  /** The lines, and where their origins are. */
+  places: { system: number; x: number; y: number }[]
+  cursor: { x: number; top: number; bottom: number } | null
+  page: number
+  pages: number
+  /** It keeps to the playing position. */
+  following: boolean
+}
+
 export interface Item {
   title: string
   composer: string
@@ -285,6 +303,37 @@ export class Core {
   header(measure: number): { prims: Uint8Array<ArrayBuffer>; width: number } {
     const [p, n, width] = this.nums(this.f.web_header(this.web, measure), 3)!
     return { prims: this.copy(p, n * PRIM), width }
+  }
+
+  // ---- Reading the score full screen; see ios/core/include/staveflow_core.h ----
+
+  /** A comfortable staff space for this width. */
+  readSpace(width: number) { return this.f.sf_read_space(width) }
+  /** Starts reading, or lays out again. Returns the staff space used. */
+  readLayout(width: number, height: number, space: number, paged: boolean) {
+    return this.f.sf_read_layout(this.app, width, height, space, +paged)
+  }
+  readClose() { this.f.sf_read_close(this.app) }
+  readPaged(on: boolean) { this.f.sf_read_paged(this.app, +on) }
+  readTurn(d: number, line: boolean) { this.f.sf_read_turn(this.app, d, +line) }
+  readDrag(dy: number) { this.f.sf_read_drag(this.app, dy) }
+  readRelease(speed: number) { this.f.sf_read_release(this.app, speed) }
+  readFollow() { this.f.sf_read_follow(this.app) }
+  readTap(x: number, y: number) { return !!this.f.sf_read_tap(this.app, x, y) }
+
+  sheet(): Sheet | null {
+    const v = this.nums(this.f.web_sheet(this.web), 4)
+    return v && { prims: this.copy(v[0], v[1] * PRIM), systems: new Uint32Array(this.copy(v[2], v[3] * 8).buffer) }
+  }
+
+  reading(): Reading | null {
+    const v = this.nums(this.f.web_reading(this.web), 9)
+    if (!v) return null
+    const b = this.copy(v[0], v[1] * 12).buffer, system = new Uint32Array(b), at = new Float32Array(b)
+    return {
+      places: Array.from({ length: v[1] }, (_, i) => ({ system: system[i * 3], x: at[i * 3 + 1], y: at[i * 3 + 2] })),
+      cursor: v[7] ? { x: v[2], top: v[3], bottom: v[4] } : null, page: v[5], pages: v[6], following: !!v[8],
+    }
   }
 
   // ---- Playback ----

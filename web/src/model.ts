@@ -6,7 +6,9 @@ import { MidiInput, type MidiState } from './midi'
 import {
   chosenSound, deleteSound, downloadSound, listSounds, readSound, rememberSound, storeSound, type Sound as PianoSound,
 } from './sounds'
-import { deleteScore, loadIndex, loadNotes, loadScores, NOTES, saveIndex, saveNotes, saveScore } from './storage'
+import {
+  deleteScore, loadIndex, loadNotes, loadScores, NOTES, recall, remember, saveIndex, saveNotes, saveScore,
+} from './storage'
 
 /** What the controls show while a score plays; only replaced when something changes. */
 export interface PlayInfo {
@@ -34,6 +36,13 @@ export interface FreeInfo {
   hasNotes: boolean
 }
 
+/** What the controls of the full screen score show. */
+export interface ReadInfo {
+  following: boolean
+  page: number
+  pages: number
+}
+
 export interface State {
   screen: 'library' | 'play' | 'free'
   pieces: Item[]
@@ -46,6 +55,15 @@ export interface State {
   /** The piece or folder being changed; a folder of -1 is a new one. */
   editing: Row | null
   play: PlayInfo
+  /** The score fills the screen. */
+  reading: boolean
+  read: ReadInfo
+  /** In pages, or as one long strip. */
+  readPaged: boolean
+  /** Size of the music that was asked for, 1 being usual for the screen. */
+  readZoom: number
+  /** The size it has: whole pixels, and small enough for a line to fit. */
+  readSize: number
   free: FreeInfo
   volume: number
   devices: string[]
@@ -132,6 +150,11 @@ export class Model {
         title: '', playing: false, measure: 0, measures: 0, bpm: 0, speed: 100, window: 3, muteRight: false,
         muteLeft: false, metronome: false, loop: 0, loopStart: 0, loopEnd: 0, end: 0,
       },
+      reading: false,
+      read: { following: true, page: 0, pages: 0 },
+      readPaged: recall('readPaged') !== 'false',
+      readZoom: Number(recall('readZoom')) || 1,
+      readSize: 1,
       free: { base: 48, bpm: 90, metronome: false, sustain: false, hasNotes: false },
       volume: core.volume(),
       devices: [],
@@ -172,6 +195,8 @@ export class Model {
     }
     this.midi.resume()
     this.startSound()
+    // Leaving the full screen of the browser, with Escape for example, leaves that of the score
+    document.addEventListener('fullscreenchange', () => !document.fullscreenElement && this.closeReader())
     // Arranged in another tab
     addEventListener('storage', (e) => {
       if (e.key !== NOTES) return
@@ -218,6 +243,11 @@ export class Model {
     this.setPlaying(false)
     this.releaseAll()
     this.audio.stop()
+  }
+
+  /** Back in the foreground: the browser has let go of the screen in the meantime. */
+  shown() {
+    if (this.state.reading) this.keepAwake(true)
   }
 
   // ---- Library ----
@@ -638,11 +668,13 @@ export class Model {
     this.typing.clear()
     this.shownPos = -1
     const selected = Math.max(this.rowOf(i), 0)
+    if (this.state.reading) this.closeReader()
     this.set({ selected, screen: 'play', play: { ...this.state.play, title: this.state.pieces[i].title } })
     this.changed()
   }
 
   openFree() {
+    if (this.state.reading) this.closeReader()
     this.core.openFree()
     this.typing.clear()
     this.set({ screen: 'free' })
@@ -691,8 +723,13 @@ export class Model {
         muteLeft: s.muteLeft, metronome: s.metronome, loop: s.loop, loopStart: s.loopStart, loopEnd: s.loopEnd,
         end: s.end,
       }
-      if (p.playing !== this.state.play.playing) this.keepAwake(p.playing)
+      if (p.playing !== this.state.play.playing) this.keepAwake(p.playing || this.state.reading)
       if (!same(this.state.play, p)) this.set({ play: p })
+      const r = this.state.reading && this.core.reading()
+      if (r) {
+        const read: ReadInfo = { following: r.following, page: r.page, pages: r.pages }
+        if (!same(this.state.read, read)) this.set({ read })
+      }
       this.publishPosition(s)
     }
     const f = this.core.freeState()
@@ -713,11 +750,61 @@ export class Model {
     if (!same(this.state.free, f)) this.set({ free: f })
   }
 
-  /** Keeps the screen on while a piece plays. */
+  /** Keeps the screen on while a piece plays or a score is on the music stand. */
   private keepAwake(on: boolean) {
     this.wakeLock?.then((l) => l?.release()).catch(() => {})
     this.wakeLock = on ? navigator.wakeLock?.request('screen').catch(() => undefined) : undefined
   }
+
+  // ---- Reading ----
+
+  openReader() {
+    if (this.state.screen !== 'play' || this.state.reading) return
+    this.set({ reading: true, read: { following: true, page: 0, pages: 0 } })
+    this.keepAwake(true)
+    // Not on tablets: there a finger that scrolls down would end it
+    if (matchMedia('(pointer: fine)').matches) document.documentElement.requestFullscreen?.().catch(() => {})
+  }
+
+  closeReader() {
+    if (!this.state.reading) return
+    this.core.readClose()
+    this.set({ reading: false })
+    this.keepAwake(this.state.play.playing)
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {})
+    this.changed()
+  }
+
+  /** Breaks the piece into lines for a view of this size in pixels. Returns the pixels per staff space. */
+  layoutReading(width: number, height: number, scale: number): number {
+    const usual = Math.round(this.core.readSpace(width / scale) * scale)
+    const space = this.core.readLayout(width, height, usual * this.state.readZoom, this.state.readPaged)
+    if (space / usual !== this.state.readSize) this.set({ readSize: space / usual })
+    return space
+  }
+
+  setZoom(z: number) {
+    const readZoom = clamp(z, 0.5, 3)
+    remember('readZoom', readZoom)
+    this.set({ readZoom })
+    this.changed()
+  }
+  /** One step larger or smaller than it is now. */
+  zoom(d: number) { this.setZoom(this.state.readSize * 1.12 ** d) }
+  setPaged(readPaged: boolean) {
+    remember('readPaged', readPaged)
+    this.set({ readPaged })
+    this.core.readPaged(readPaged)
+    this.changed()
+  }
+  /** A page or a screenful; `line` only moves the strip by one line. */
+  turn(d: number, line = false) { this.core.readTurn(d, line); this.changed() }
+  followCursor() { this.core.readFollow(); this.changed() }
+  /** In staff spaces, down is positive. */
+  dragSheet(dy: number) { this.core.readDrag(dy); this.changed() }
+  releaseSheet(speed: number) { this.core.readRelease(speed); this.changed() }
+  /** In staff spaces from the top left. */
+  tapSheet(x: number, y: number) { if (this.core.readTap(x, y)) this.changed() }
 
   // ---- Playback ----
 
@@ -798,7 +885,7 @@ export class Model {
     }
     switch (this.state.screen) {
       case 'library': return this.libraryKey(ch ?? k)
-      case 'play': return this.playKey(ch ?? k)
+      case 'play': return (this.state.reading && this.readKey(ch ?? k)) || this.playKey(ch ?? k)
       case 'free': return this.freeKey(k)
     }
   }
@@ -857,8 +944,31 @@ export class Model {
       case 'm': this.toggleMetronome(); break
       case '[': this.setWindow(p.window * 1.25); break
       case ']': this.setWindow(p.window / 1.25); break
+      case 'f': this.openReader(); break
       case '-': this.setVolume(this.state.volume - 10); break
       case '=': this.setVolume(this.state.volume + 10); break
+      default: return false
+    }
+    return true
+  }
+
+  /** What differs while reading: pedals that turn pages send arrows or page keys. */
+  private readKey(k: unknown): boolean {
+    const { speed } = this.state.play
+    switch (k) {
+      case 'escape': case 'q': case 'f': this.closeReader(); break
+      case 'left': case 'pageUp': this.turn(-1); break
+      case 'right': case 'pageDown': this.turn(1); break
+      case 'up': this.turn(-1, true); break
+      case 'down': this.turn(1, true); break
+      case 'enter': this.followCursor(); break
+      case 'v': this.setPaged(!this.state.readPaged); break
+      case '[': this.zoom(-1); break
+      case ']': this.zoom(1); break
+      case ',': this.step(-1); break
+      case '.': this.step(1); break
+      case '<': this.setSpeed(speed - 5); break
+      case '>': this.setSpeed(speed + 5); break
       default: return false
     }
     return true

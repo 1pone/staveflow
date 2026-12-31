@@ -1,4 +1,4 @@
-import { BLOCK, PRIM, type Core, type Geometry, type LiveGeometry, type PlayState } from '../engine/core'
+import { BLOCK, PRIM, type Core, type Geometry, type LiveGeometry, type PlayState, type Reading, type Sheet } from '../engine/core'
 import { Atlas, labelShapes, MusicFont } from './atlas'
 import { blockVertex, boxFragment, quadVertex, staffFragment, staffVertex } from './shaders'
 
@@ -78,6 +78,16 @@ export interface Frame {
   live: LiveGeometry | null
   /** MIDI note of the lowest computer key; its caps are drawn on the piano when set. */
   typingBase: number | null
+}
+
+/** The same for the full screen score. */
+export interface ReadFrame {
+  width: number
+  height: number
+  /** Pixels per staff space. */
+  space: number
+  reading: Reading
+  tick: number
 }
 
 /** Rectangles, or pieces of the label atlas, drawn with one call. */
@@ -226,6 +236,9 @@ export class Renderer {
   private blocks: Instances
   private blockStarts = new Float32Array()
   private headers = new Map<number, { prims: Uint8Array<ArrayBuffer>; width: number }>()
+  /** The full screen score, and which primitives belong to each line. */
+  private sheet: Instances
+  private systems = new Uint32Array()
 
   // Static, per size
   private glyphs?: Atlas
@@ -262,6 +275,7 @@ export class Renderer {
     this.headBack = quads()
     const prims = () => new Instances(gl, PRIM, primLayout)
     this.prims = prims()
+    this.sheet = prims()
     this.front = prims()
     this.live = prims()
     this.blocks = new Instances(gl, BLOCK, blockLayout)
@@ -269,7 +283,6 @@ export class Renderer {
     this.glyphTable = gl.createTexture()!
     gl.enable(gl.BLEND)
     gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE)
-    gl.clearColor(...palette.background)
   }
 
   /** Replaces the padding by the index into the atlas. */
@@ -298,6 +311,16 @@ export class Renderer {
     this.blocks.upload(g.blocks, gl.STATIC_DRAW)
   }
 
+  /** Uploads the lines of the full screen score, after `load`. */
+  loadSheet(s: Sheet) {
+    const height = (this.piece?.bassY ?? 9) + 4
+    const f = new Float32Array(s.prims.buffer), v = new Uint32Array(s.prims.buffer)
+    // The brace in the atlas has the height that the scrolling staff needs; here it equals its y
+    for (let i = 0; i < f.length; i += PRIM / 4) if (v[i + 7] === MusicFont.BRACE) f[i + 5] = f[i + 3] / height
+    this.sheet.upload(this.indexed(s.prims), this.gl.STATIC_DRAW)
+    this.systems = s.systems
+  }
+
   private useTexture(t: Atlas) {
     this.gl.activeTexture(this.gl.TEXTURE0)
     this.gl.bindTexture(this.gl.TEXTURE_2D, t.texture)
@@ -309,6 +332,7 @@ export class Renderer {
     this.prepare(f)
     gl.viewport(0, 0, l.width, l.height)
     gl.disable(gl.SCISSOR_TEST)
+    gl.clearColor(...palette.background)
     gl.clear(gl.COLOR_BUFFER_BIT)
     if (l.fall < 8 || l.piano - l.fall < 8 || l.height - l.piano < 8) return
     for (const p of [this.staffProgram, this.blockProgram, this.quadProgram]) {
@@ -326,6 +350,48 @@ export class Renderer {
     this.drawStaff(f)
   }
 
+  renderSheet(f: ReadFrame) {
+    const { gl } = this
+    const { space: sp, reading: { cursor, places } } = f
+    this.prepareGlyphs(sp, (this.piece?.bassY ?? 9) + 4)
+    gl.viewport(0, 0, f.width, f.height)
+    gl.disable(gl.SCISSOR_TEST)
+    gl.clearColor(...palette.staffBackground)
+    gl.clear(gl.COLOR_BUFFER_BIT)
+    this.useTexture(this.glyphs!)
+    if (cursor) {
+      const q = this.back, w = Math.max(0.16 * sp, 1)
+      q.clear()
+      q.box(cursor.x * sp - w / 2, cursor.top * sp, w, (cursor.bottom - cursor.top) * sp, palette.playhead)
+      q.upload()
+      gl.useProgram(this.quadProgram.program)
+      gl.uniform2f(this.quadProgram.at('viewport'), f.width, f.height)
+      q.draw()
+    }
+    const p = this.staffProgram
+    gl.useProgram(p.program)
+    gl.activeTexture(gl.TEXTURE1)
+    gl.bindTexture(gl.TEXTURE_2D, this.glyphTable)
+    gl.uniform2f(p.at('viewport'), f.width, f.height)
+    gl.uniform1f(p.at('scroll'), 0)
+    // Played notes turn back to ink: this is for reading
+    this.staffColors(sp, f.tick, [palette.ink, palette.ink])
+    for (const { system, x, y } of places) {
+      gl.uniform2f(p.at('origin'), Math.round(x * sp), Math.round(y * sp))
+      this.sheet.draw(this.systems[system * 2], this.systems[system * 2 + 1])
+    }
+  }
+
+  private staffColors(sp: number, tick: number, done: Color[]) {
+    const { gl, staffProgram: p } = this
+    gl.uniform1f(p.at('sp'), sp)
+    gl.uniform1f(p.at('tick'), tick)
+    gl.uniform4fv(p.at('staffColor'), palette.staff)
+    gl.uniform4fv(p.at('ink'), palette.ink)
+    gl.uniform4fv(p.at('hands'), palette.bright.flat())
+    gl.uniform4fv(p.at('done'), done.flat())
+  }
+
   /** Pixels per staff space, and the pixel of y = 0. */
   private staffMetrics(f: Frame) {
     const { top, bottom, bassY } = f.live ?? this.piece ?? { top: -4, bottom: 17, bassY: 9 }
@@ -338,11 +404,9 @@ export class Renderer {
     return { sp, y0: Math.round((l.fall - h * sp) / 2) - top * sp, bass: bassY }
   }
 
-  /** Rebuilds what depends on the size, the visible keys or the pressed keys. */
-  private prepare(f: Frame) {
+  private prepareGlyphs(space: number, brace: number) {
     const { gl } = this
-    const m = this.staffMetrics(f)
-    const want = Math.min(m.sp * 2, 90), brace = m.bass + 4
+    const want = Math.min(space * 2, 90)
     const k = this.glyphKey
     if (!this.glyphs || k.brace !== brace || k.density < want * 0.7 || k.density > want * 1.8) {
       this.glyphs?.delete()
@@ -356,7 +420,13 @@ export class Renderer {
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
     }
+  }
 
+  /** Rebuilds what depends on the size, the visible keys or the pressed keys. */
+  private prepare(f: Frame) {
+    const { gl } = this
+    const m = this.staffMetrics(f)
+    this.prepareGlyphs(m.sp, m.bass + 4)
     const l = f.layout, r = f.range
     const unit = l.width / (r.count * 6)
     const plain = f.typingBase === null && !f.live
@@ -513,12 +583,7 @@ export class Renderer {
       gl.uniform1f(p.at('scroll'), scroll)
     }
     gl.useProgram(p.program)
-    gl.uniform1f(p.at('sp'), sp)
-    gl.uniform1f(p.at('tick'), f.play?.tick ?? 0)
-    gl.uniform4fv(p.at('staffColor'), palette.staff)
-    gl.uniform4fv(p.at('ink'), palette.ink)
-    gl.uniform4fv(p.at('hands'), palette.bright.flat())
-    gl.uniform4fv(p.at('done'), palette.done.flat())
+    this.staffColors(sp, f.play?.tick ?? 0, palette.done)
 
     let front: Uint8Array<ArrayBuffer>
     if (f.play && this.piece) {

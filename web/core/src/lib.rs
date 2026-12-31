@@ -446,6 +446,43 @@ pub unsafe extern "C" fn web_header(w: &mut Web, measure: u32) -> *const f64 {
     w.nums([p as usize as f64, n as f64, width.into()])
 }
 
+/// 全屏读谱的各行：[图元指针, 数量, 行指针, 数量]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn web_sheet(w: &mut Web) -> *const f64 {
+    let mut s = std::mem::MaybeUninit::uninit();
+    if !unsafe { sf_sheet(&w.app, s.as_mut_ptr()) } {
+        return null();
+    }
+    let s = unsafe { s.assume_init() };
+    w.nums([
+        s.prims as usize as f64,
+        s.prim_count as f64,
+        s.systems as usize as f64,
+        s.system_count as f64,
+    ])
+}
+
+/// [位置指针, 数量, 游标 x, 上端, 下端, 页, 页数, 游标是否可见, 是否跟随]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn web_reading(w: &mut Web) -> *const f64 {
+    let mut r = std::mem::MaybeUninit::uninit();
+    if !unsafe { sf_reading(&mut w.app, r.as_mut_ptr()) } {
+        return null();
+    }
+    let r = unsafe { r.assume_init() };
+    w.nums([
+        r.places as usize as f64,
+        r.place_count as f64,
+        r.cursor_x.into(),
+        r.cursor_top.into(),
+        r.cursor_bottom.into(),
+        r.page.into(),
+        r.page_count.into(),
+        flag(r.cursor),
+        flag(r.following),
+    ])
+}
+
 /// 128 个键的颜色，见 sf_keys。
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn web_keys(w: &mut Web) -> *const u8 {

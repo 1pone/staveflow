@@ -63,6 +63,14 @@ const official = new Files<Uint8Array>('staveflow-official', 'index')
 export const loadIndex = () => official.get('index').catch(() => undefined)
 export const saveIndex = (data: Uint8Array) => official.put('index', data).catch(() => {})
 
+/** Small choices, kept as text. */
+export function recall(key: string): string | null {
+  try { return localStorage.getItem(`staveflow.${key}`) } catch { return null }
+}
+export function remember(key: string, value: unknown) {
+  try { localStorage.setItem(`staveflow.${key}`, String(value)) } catch { /* storage is blocked */ }
+}
+
 /** Titles, folders and so on that the user changed; the scores themselves stay as they are. */
 export const NOTES = 'staveflow.library'
 export function loadNotes(): string {
