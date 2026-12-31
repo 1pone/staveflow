@@ -12,6 +12,7 @@ use anyhow::Result;
 use staveflow::{
     audio::{Cmd, Engine, GAIN, Shared, Voice, parse_soundfont},
     library::{Library, Store, load_bytes},
+    official::{Official, index_url},
     t,
 };
 use staveflow_core::*;
@@ -61,6 +62,7 @@ pub struct Web {
     app: SFApp,
     ends: Ends,
     kept: Kept,
+    official: Official,
     text: String,
     out: Vec<u8>,
     nums: [f64; 16],
@@ -92,6 +94,7 @@ pub extern "C" fn web_new() -> *mut Web {
         app,
         ends,
         kept: Kept::default(),
+        official: Official::default(),
         text: String::new(),
         out: vec![],
         nums: [0.0; 16],
@@ -257,6 +260,81 @@ pub unsafe extern "C" fn web_item(w: &mut Web, i: usize) -> *const f64 {
     let s = format!("{}\0{}\0{folder}", it.title, it.composer);
     w.say(s);
     w.nums(v)
+}
+
+// ---------- 官方曲库 ----------
+
+/// web_text 是索引的地址。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn web_official_url(w: &mut Web) {
+    w.say(index_url());
+}
+
+/// 换成刚下载的索引，返回有多少首；内容不对时是 -1，原来的列表不变。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn web_official_receive(w: &mut Web, data: *mut u8, len: usize) -> i32 {
+    match w.official.receive(&unsafe { take(data, len) }) {
+        Ok(()) => w.official.list.len() as i32,
+        Err(e) => {
+            w.say(format!("{e:#}"));
+            -1
+        }
+    }
+}
+
+/// [难度, 字节数, 在曲库里的下标（没有则为 -1）]；web_text 是
+/// 「路径 NUL 地址 NUL 曲名 NUL 作曲家 NUL 作品集 NUL 许可证 NUL 署名」。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn web_official_item(w: &mut Web, i: usize) -> *const f64 {
+    let Some(e) = w.official.list.get(i) else {
+        return null();
+    };
+    let piece = w.app.library().official(e).map_or(-1.0, |i| i as f64);
+    let v = [e.level.into(), e.bytes as f64, piece];
+    let s = [
+        &e.path,
+        &e.url(),
+        e.title(),
+        e.composer(),
+        e.collection(),
+        &e.license,
+        &e.credit,
+    ]
+    .join("\0");
+    w.say(s);
+    w.nums(v)
+}
+
+/// 列表里每首一个字节：是否与搜索词相符。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn web_official_find(w: &mut Web, query: *mut u8, len: usize) -> *const u8 {
+    let query = String::from_utf8_lossy(&unsafe { take(query, len) }).into_owned();
+    w.out = vec![0; w.official.list.len()];
+    for i in w.official.find(&query) {
+        w.out[i] = 1;
+    }
+    w.out.as_ptr()
+}
+
+/// 把下载好的一首放进曲库，返回在曲库里的下标，-1 表示失败。web_text 是存放用的文件名或错误信息。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn web_official_add(w: &mut Web, i: usize, data: *mut u8, len: usize) -> i32 {
+    let data = unsafe { take(data, len) };
+    let Some(e) = w.official.list.get(i) else {
+        return -1;
+    };
+    let kept = &mut w.kept;
+    match w.app.edit_library(|l| l.download_to(e, &data, kept)) {
+        Ok(i) => {
+            let name = e.file();
+            w.say(name);
+            i as i32
+        }
+        Err(e) => {
+            w.say(format!("{e:#}"));
+            -1
+        }
+    }
 }
 
 #[unsafe(no_mangle)]

@@ -271,3 +271,39 @@ fn broken_soundfont_is_reported() {
     }
     assert!(t.play(0.3) > 0.02);
 }
+
+#[test]
+fn official_pieces_are_listed_found_and_added() {
+    let t = T::new();
+    let b = asset("scores/minuet-in-g.mxl");
+    let index = format!(
+        "path\tbytes\ttitle\tcomposer\tcollection\tlevel\tlicense\tcredit\n\
+         scores/a/b/c.mxl\t{}\tNocturne, Op. 9 No. 2\tFrédéric Chopin\tNocturnes\t4\tCC BY 4.0\tSomeone\n",
+        b.len()
+    );
+    unsafe {
+        let w = t.w;
+        web_official_url(&mut *w);
+        assert!(t.text().ends_with("/index.tsv"));
+        let receive =
+            |w: *mut Web, s: &str| web_official_receive(&mut *w, give(s.as_bytes()), s.len());
+        assert_eq!((receive(w, &index), receive(w, "<html>")), (1, -1));
+        assert!(t.text().contains("damaged"));
+        let item =
+            |w: *mut Web| std::slice::from_raw_parts(web_official_item(&mut *w, 0), 3).to_vec();
+        assert_eq!(item(w), [4.0, b.len() as f64, -1.0]);
+        let text = t.text();
+        let f: Vec<&str> = text.split('\0').collect();
+        assert!(f.len() == 7 && f[1].ends_with(f[0]) && f[3] == "Frédéric Chopin");
+        let find = |w: *mut Web, q: &str| *web_official_find(&mut *w, give(q.as_bytes()), q.len());
+        assert_eq!((find(w, "op9 no2"), find(w, "2 9")), (1, 0));
+        let add = |w: *mut Web, i, b: &[u8]| web_official_add(&mut *w, i, give(b), b.len());
+        assert_eq!((add(w, 0, &b[1..]), add(w, 9, &b)), (-1, -1));
+        assert_eq!(add(w, 0, &b), 5);
+        assert_eq!(t.text(), "a_b_c.mxl");
+        assert_eq!(item(w)[2], 5.0);
+        web_folders(&mut *w);
+        assert_eq!(t.text(), "Frédéric Chopin");
+        assert!(web_official_item(&mut *w, 9).is_null());
+    }
+}

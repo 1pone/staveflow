@@ -26,6 +26,8 @@ So far the app has been tested in the iOS 17.5 simulator only, not on a real dev
 
 **Search, folders and editing.** The search field looks at titles, composers and folder names. Use *New folder* to make a folder; a score imported while a folder is open goes there. Swipe a piece to the left, or hold it, to delete it or to edit its title, composer, level and folder. Folders are renamed and deleted the same way; its pieces stay in the library. Built-in pieces you deleted can be restored at the end of the list.
 
+**Official library.** Tap *Official library* (the books) to browse and search a growing collection of free scores. Tap a piece to download it, and again to open it; it is put in a folder with the name of the composer. The search accepts English and Chinese, nicknames, and numbers such as `op9 no2`. The licence and the author stand under each title. [More](../README.md#official-library)
+
 **Piano sounds.** Tap *Sound* (♪) in the library. The upright piano is built in; the Yamaha C5 (86 MB) and Steinway B (68 MB) grands are downloaded when you choose them. You can also import your own `.sf2` soundfont. The choice is remembered, and the trash button frees the space again.
 
 **Playing a score**

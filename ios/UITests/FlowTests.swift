@@ -352,6 +352,57 @@ final class FlowTests: XCTestCase {
         XCTAssertFalse(app.buttons["sounds-done"].isHittable, "the file picker is open")
     }
 
+    func testOfficialLibrary() throws {
+        // A folder stands in for the server
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("official")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let score = try Data(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../assets/scores/minuet-in-g.mxl").standardizedFileURL)
+        var index = "path\tbytes\ttitle\ttitle_zh\tcomposer\tcomposer_zh\tcollection\tcollection_zh\tlevel\tlicense\tcredit\n"
+        for (op, n) in [(9, 1), (9, 2), (15, 1), (27, 2)] {
+            let path = "scores/chopin/nocturnes/op-\(op)-no-\(n).mxl", file = dir.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try score.write(to: file)
+            index += "\(path)\t\(score.count)\tNocturne, Op. \(op) No. \(n)\t夜曲 Op. \(op) No. \(n)\tFrédéric Chopin\t肖邦\tNocturnes\t夜曲\t4"
+                + "\tCC BY 4.0\tThe Fryderyk Chopin Institute, chopinscores.org\n"
+        }
+        try Data(index.utf8).write(to: dir.appendingPathComponent("index.tsv"))
+        app.launchEnvironment["STAVEFLOW_SCORES_URL"] = dir.absoluteString
+        app.launch()
+        XCTAssertTrue(app.buttons["piece-0"].waitForExistence(timeout: 5))
+        while app.buttons["folder-0"].exists { try delete("folder-0") }
+        while app.buttons["piece-5"].exists { try delete("piece-5") }
+
+        app.buttons["Official library"].tap()
+        let piece = app.buttons["scores/chopin/nocturnes/op-9-no-2.mxl"], search = app.textFields["official-search"]
+        XCTAssertTrue(piece.waitForExistence(timeout: 5))
+        XCTAssertTrue(piece.label.contains("CC BY 4.0 · The Fryderyk Chopin Institute"), piece.label)
+        sleep(1)
+        try shot("official")
+        search.tap()
+        search.typeText("frederic op9 no2")
+        XCTAssertTrue(app.buttons["scores/chopin/nocturnes/op-15-no-1.mxl"].waitForNonExistence(within: 3))
+        piece.tap()
+        XCTAssertTrue(app.staticTexts["Downloaded “Nocturne, Op. 9 No. 2”. Tap it again to play"].waitForExistence(timeout: 5))
+        sleep(1)
+        try shot("official-downloaded")
+        XCTAssertTrue(piece.label.contains("In your library"), piece.label)
+        piece.tap()
+        XCTAssertTrue(app.buttons["measure"].waitForExistence(timeout: 5))
+        // The keys work again after the text field
+        if #available(iOS 17, *) {
+            sleep(1)
+            app.typeKey(" ", modifierFlags: [])
+            XCTAssertEqual(app.buttons["play"].label, "Pause")
+        }
+        app.buttons["back"].tap()
+        XCTAssertTrue(app.staticTexts["Frédéric Chopin"].waitForExistence(timeout: 3))
+        try shot("official-folder")
+        try delete("piece-5")
+        app.buttons["back"].tap()
+        try delete("folder-0")
+    }
+
     func testHardwareKeyboard() throws {
         try needsKeys()
         app.launch()

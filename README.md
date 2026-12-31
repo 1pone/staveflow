@@ -11,6 +11,7 @@ A piano score player for the terminal, iOS and the browser: a scrolling staff on
 *Chopin, Nocturne in C minor, Op. 48 No. 1, measure 48, in iTerm2.*
 
 - **Score playback**: 5 built-in pieces, plus your own MIDI and MusicXML files.
+- **Official library**: search a growing collection of free scores and download the ones you want.
 - **Your own library**: search it, sort pieces into folders, and change titles, composers and levels.
 - **Free play**: play on a MIDI or computer keyboard and see every note as you play it.
 - **Choice of piano sounds**: an upright piano is included; download a Yamaha C5 or Steinway B grand, or import your own soundfont.
@@ -93,12 +94,21 @@ The library lists your folders first, then the pieces that are in none.
 | Enter | Open the piece or folder |
 | / | Search titles, composers and folder names |
 | e | Edit a piece: title, composer, level (1–5, 0 for none) and folder; or rename a folder |
+| o | [Official library](#official-library) |
 | n | New folder |
 | d | Delete the piece or folder |
 | b | Restore the built-in pieces you deleted |
 | Esc | Leave the search or the folder |
 
 Editing never changes the score file. Deleting a folder keeps its pieces. Folders and edits are stored in `library.tsv`, next to `scores`.
+
+### Official library
+
+Press `o` in the library to browse the [official collection](https://github.com/1pone/staveflow-scores): scores that anyone may use and share, sorted by composer. Type to search titles, composers, collections and nicknames in English or Chinese; case and accents do not matter, and numbers can be written any way, so `op9 no2` and `9 2` both find Op. 9 No. 2.
+
+↑ ↓ select a piece and Enter downloads it. It goes to a folder with the name of the composer, and Enter then opens it. Leaving the page stops a download. The licence and the author of the selected score are at the bottom.
+
+The last list is kept in `official.tsv`, next to `scores`, so you can also browse it without a network. Downloading needs `curl`, which is part of macOS.
 
 ### Importing
 
@@ -159,6 +169,7 @@ If your terminal does support images but was not detected, run `staveflow --grap
 | `src/keys.rs` | Keyboard layout, waterfall, piano keys |
 | `src/audio.rs` | Synthesizer and sequencer (clocked by the audio callback) |
 | `src/library.rs` `src/shelf.rs` | Library: scores, folders, edits and search |
+| `src/official.rs` `src/fetch.rs` | Official library: list and search; downloads of the terminal version |
 | `src/sounds.rs` `assets/sounds.tsv` | Piano sounds: storage and the list of downloads |
 | `src/midi_in.rs` | MIDI keyboard input |
 | `src/gfx.rs` | Terminal image output |
@@ -177,6 +188,8 @@ The iOS app is in [`ios/`](ios/README.md#build) and the web app in [`web/`](web/
 Update `version` in `Cargo.toml`, run `cargo update -p staveflow --offline` in `ios/core` and `web/core` as well, commit, then push a matching tag such as `v0.1.1`. GitHub Actions runs the tests on both Mac architectures, builds the Mac binaries and publishes the release. The iOS packages are built by hand with `ios/build.sh` and `packaging/ios/build-deb.sh`. The web app is published after every push to `main` that changes it.
 
 The sounds to download are files of the release `sounds-1`. The web app's workflow copies them to `https://1pone.github.io/staveflow/sounds/`, where all three versions fetch them. To add one, upload it to that release and add a line to `assets/sounds.tsv`; use a new file name for a new version. `tools/make-sounds.py` makes both files from the original recordings. Set `STAVEFLOW_SOUNDS_URL` to download from another address.
+
+The official library is the repository [staveflow-scores](https://github.com/1pone/staveflow-scores), published at `https://1pone.github.io/staveflow-scores/`. New scores appear there without a new version of Staveflow. Set `STAVEFLOW_SCORES_URL` to use another address; the web app takes it when it is built.
 
 ## Credits
 

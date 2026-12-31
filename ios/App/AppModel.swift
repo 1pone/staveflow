@@ -33,6 +33,23 @@ struct Sound: Identifiable, Equatable {
     var current: Bool
 }
 
+/// A piece of the official library.
+struct OfficialPiece: Identifiable, Equatable {
+    /// Its path there; the same piece keeps it in a newer list.
+    var id: String
+    var index: Int
+    var title: String
+    var composer: String
+    var collection: String
+    var license: String
+    var credit: String
+    var level: Int
+    var bytes: Int64
+    var url: URL?
+    /// Its index in `pieces`, once it is there.
+    var piece: Int?
+}
+
 /// What the controls show while a score plays; only published when something changes.
 struct PlayInfo: Equatable {
     var title = ""
@@ -91,6 +108,16 @@ final class AppModel: ObservableObject {
     @Published private(set) var soundJob: SoundJob?
     /// The sheet to choose a sound is open.
     @Published var choosingSound = false
+    /// The sheet of the official library is open.
+    @Published var browsing = false
+    @Published private(set) var official: [OfficialPiece] = []
+    @Published var officialQuery = ""
+    @Published private(set) var officialLoading = false
+    /// Why the list could not be updated.
+    @Published private(set) var officialProblem: String?
+    /// On its way: downloaded so far (0...1).
+    struct OfficialJob: Equatable { var id: String, done: Double }
+    @Published private(set) var officialJob: OfficialJob?
     /// A computer keyboard is attached: its keys are printed on the piano.
     @Published var hasKeyboard = false
     /// The controls under a score are folded away, which leaves more room for the staff.
@@ -117,6 +144,8 @@ final class AppModel: ObservableObject {
     private let midi: MIDIInput
     private var toastTimer: Timer?
     private var download: SoundDownload?
+    private var listDownload: SoundDownload?
+    private var pieceDownload: SoundDownload?
     private var resumeLater = false
     private var typing: [Int: UInt8] = [:]
     private var shownPos = -1.0
@@ -291,6 +320,7 @@ final class AppModel: ObservableObject {
     func openFile(_ url: URL) {
         editing = nil
         confirmDelete = nil
+        browsing = false
         if let i = importFile(url) { open(i) }
     }
 
@@ -376,6 +406,105 @@ final class AppModel: ObservableObject {
         listSounds()
         if ok { say(tr("Language: English", "界面语言：中文")) } else {
             say(tr("Could not save the language setting", "语言设置保存失败"), bad: true)
+        }
+    }
+
+    // MARK: Official library
+
+    /// Shows the list of the last time until the new one is there.
+    func openOfficial() {
+        browsing = true
+        listOfficial()
+        loadOfficial()
+    }
+
+    /// Closing the sheet stops what is still on its way.
+    func leftOfficial() {
+        listDownload?.stop()
+        pieceDownload?.stop()
+        takeKeys()
+    }
+
+    private func listOfficial() {
+        official = (0..<sf_official_count(app)).compactMap { i in
+            var s = SFOfficial()
+            guard sf_official_item(app, i, &s) else { return nil }
+            return OfficialPiece(
+                id: String(cString: s.path), index: i, title: String(cString: s.title), composer: String(cString: s.composer),
+                collection: String(cString: s.collection), license: String(cString: s.license),
+                credit: String(cString: s.credit), level: Int(s.level), bytes: Int64(s.bytes),
+                url: URL(string: String(cString: s.url)), piece: s.piece < 0 ? nil : Int(s.piece))
+        }
+    }
+
+    var foundOfficial: [OfficialPiece] { official.filter { sf_official_matches(app, $0.index, officialQuery) } }
+
+    func loadOfficial() {
+        guard listDownload == nil, let url = URL(string: Self.take(sf_official_url())) else { return }
+        officialProblem = nil
+        officialLoading = true
+        let d = SoundDownload(url)
+        d.onDone = { [weak self] r in
+            guard let self else { return }
+            listDownload = nil
+            officialLoading = false
+            switch r {
+            case .success(let file):
+                var error: UnsafeMutablePointer<CChar>?
+                if sf_official_receive(app, file.path, &error) { listOfficial() } else { officialProblem = Self.take(error) }
+            case .failure(URLError.cancelled): break
+            case .failure(let e): officialProblem = Self.why(e)
+            }
+        }
+        listDownload = d
+        d.start()
+    }
+
+    /// Opens it if it is in the library, otherwise downloads it, or stops doing so.
+    func take(_ p: OfficialPiece) {
+        if let i = p.piece {
+            browsing = false
+            return open(i)
+        }
+        if officialJob?.id == p.id { pieceDownload?.stop() }
+        guard officialJob == nil, let url = p.url else { return }
+        let d = SoundDownload(url)
+        d.onProgress = { [weak self] n in self?.officialJob?.done = min(Double(n) / Double(p.bytes), 1) }
+        d.onDone = { [weak self] r in
+            guard let self else { return }
+            pieceDownload = nil
+            officialJob = nil
+            switch r {
+            case .success(let file): install(p.id, file)
+            case .failure(URLError.cancelled): say(tr("Download stopped", "已停止下载"))
+            case .failure(let e): say(tr("Download failed: ", "下载失败：") + Self.why(e), bad: true)
+            }
+        }
+        pieceDownload = d
+        officialJob = OfficialJob(id: p.id, done: 0)
+        d.start()
+    }
+
+    private func install(_ id: String, _ file: URL) {
+        // The list may have changed meanwhile
+        let at = official.first { $0.id == id }?.index ?? official.count
+        var error: UnsafeMutablePointer<CChar>?
+        let i = Int(sf_official_install(app, at, file.path, &error))
+        reload()
+        listOfficial()
+        guard i >= 0 else { return say(tr("Download failed: ", "下载失败：") + Self.take(error), bad: true) }
+        reveal(i)
+        let t = pieces[i].title
+        say(tr("Downloaded “\(t)”. Tap it again to play", "已下载《\(t)》，再点一次开始演奏"))
+    }
+
+    /// The system's own words are in the language of the device, not in that of the app.
+    private static func why(_ e: Error) -> String {
+        switch (e as? URLError)?.code {
+        case .notConnectedToInternet?, .cannotFindHost?, .cannotConnectToHost?, .dnsLookupFailed?, .timedOut?:
+            return tr("cannot reach the server. Check the network", "连不上服务器，请检查网络")
+        case .networkConnectionLost?: return tr("the connection broke off", "连接中断了")
+        default: return e.localizedDescription
         }
     }
 
@@ -605,7 +734,7 @@ final class AppModel: ObservableObject {
     /// The same keys as in the terminal version. `code` identifies the physical key. Returns
     /// false for keys that mean nothing here.
     func keyDown(_ k: Key, code: Int) -> Bool {
-        guard confirmDelete == nil, editing == nil, !choosingSound else { return false }
+        guard confirmDelete == nil, editing == nil, !choosingSound, !browsing else { return false }
         switch screen {
         case .library: return libraryKey(k)
         case .play: return playKey(k)
@@ -645,6 +774,7 @@ final class AppModel: ObservableObject {
         case .char("e"): editing = row
         case .char("n"): newFolder()
         case .char("f"): openFree()
+        case .char("o"): openOfficial()
         case .char("i"): pickFiles()
         case .char("d"), .backspace: confirmDelete = row
         case .char("s"): choosingSound = true

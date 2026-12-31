@@ -26,6 +26,8 @@ The first visit downloads the piano sound (about 7 MB compressed). After that th
 
 **Search, folders and editing.** The search field looks at titles, composers and folder names. Use *New folder* to make a folder; a score imported while a folder is open goes there. Click the pencil next to a piece to edit its title, composer, level and folder, or to delete it. The pencil next to a folder renames or deletes it; its pieces stay in the library. Built-in pieces you deleted can be restored at the end of the list.
 
+**Official library.** Click *Official library* (the books) to browse and search a growing collection of free scores. Click a piece to download it, and again to open it; it is put in a folder with the name of the composer. The search accepts English and Chinese, nicknames, and numbers such as `op9 no2`. The licence and the author stand under each title. [More](../README.md#official-library)
+
 **Piano sounds.** Click *Sound* (♫) in the library. The upright piano is part of the app; the Yamaha C5 (86 MB) and Steinway B (68 MB) grands are downloaded when you choose them, and you can import your own `.sf2` soundfont. Sounds and the choice are kept in this browser.
 
 **Playing a score**
@@ -78,7 +80,8 @@ node test/safari.mjs <id of a booted iOS simulator>    # needs "Allow Remote Aut
 ```
 
 `?open=<n>&seek=<seconds>`, `?free` and `?lang=en|zh` go straight to a screen; `?debug` gives the
-tests access to the app as `window.staveflow`.
+tests access to the app as `window.staveflow`. Set `STAVEFLOW_SCORES_URL` while building to take the
+official library from another address; that server has to allow requests from other sites (CORS).
 
 ## How it works
 
@@ -93,6 +96,7 @@ Parsing, engraving, sequencing, synthesis and the playback state are the Rust co
 | `src/engine/worklet.js` | The audio engine in its own WebAssembly instance; its callback is the clock |
 | `src/engine/audio.ts` | AudioContext, soundfont, and the relation between the audio clock and the screen |
 | `src/sounds.ts` | Piano sounds: list, download, storage |
+| `src/download.ts` | Downloads of sounds and official scores |
 | `src/model.ts` | Connects engine, sound, MIDI, storage and interface; keyboard shortcuts |
 | `src/render` | WebGL 2, ported from the Metal renderer: static buffers per piece, colours chosen in the shader |
 | `src/ui` | React: buttons, lists and panels. The stage is one canvas that React only gives a place |

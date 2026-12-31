@@ -11,8 +11,6 @@ pub use clock::{Clock, Rec, SLICE};
 pub use ffi::*;
 
 use player::{Link, Player, keyboard};
-#[cfg(feature = "native")]
-use staveflow::sounds::Sounds;
 use staveflow::{
     audio::{self, Cmd, Engine, Shared},
     engrave::{self, LiveNote},
@@ -20,6 +18,8 @@ use staveflow::{
     library::Library,
     midi_in::{self, MidiMsg},
 };
+#[cfg(feature = "native")]
+use staveflow::{official::Official, sounds::Sounds};
 use std::collections::HashMap;
 use std::ffi::{CString, c_char};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -96,6 +96,8 @@ pub struct SFApp {
     rising: Vec<SFBlock>,
     #[cfg(feature = "native")]
     sound: Option<sounds::State>,
+    #[cfg(feature = "native")]
+    official: Browsing,
 }
 
 pub struct SFRender {
@@ -148,6 +150,8 @@ impl SFApp {
             rising: vec![],
             #[cfg(feature = "native")]
             sound: None,
+            #[cfg(feature = "native")]
+            official: Default::default(),
         };
         a.rename();
         (a, ends)
@@ -279,11 +283,13 @@ pub unsafe extern "C" fn sf_app_new(
             .ok_or_else(|| t!("No data folder", "没有数据目录"))?;
         let make = || -> anyhow::Result<_> {
             let sounds_home = home.clone();
+            let official = Official::open(&home);
             let lib = Library::open(Some(home))?;
             let mut list = Sounds::open(&sounds_home);
             let (voice, problem) = list.start(sample_rate)?;
             let (mut a, ends) = SFApp::new(lib);
             a.sound = Some(sounds::State::new(list, problem));
+            a.official = Browsing::new(official);
             let shared = Arc::<Shared>::default();
             let engine = Engine::new(voice, sample_rate, ends.commands, shared.clone());
             let r = SFRender::new(engine, shared, ends.clock, sample_rate);
@@ -445,7 +451,11 @@ macro_rules! view {
 }
 
 #[cfg(feature = "native")]
+mod official;
+#[cfg(feature = "native")]
 mod sounds;
+#[cfg(feature = "native")]
+pub use official::*;
 #[cfg(feature = "native")]
 pub use sounds::*;
 

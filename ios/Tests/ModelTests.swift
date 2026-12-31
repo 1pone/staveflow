@@ -168,6 +168,72 @@ final class ModelTests: XCTestCase {
         XCTAssertEqual(model.sounds.map(\.ready), [true, false, false])
     }
 
+    func testOfficialPiecesAreFoundAndDownloaded() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let file = dir.appendingPathComponent("scores/chopin/nocturnes/op-09-no-2.mxl")
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        setenv("STAVEFLOW_SCORES_URL", dir.absoluteString, 1)
+        try? FileManager.default.removeItem(atPath: model.home + "/official.tsv")
+        defer {
+            unsetenv("STAVEFLOW_SCORES_URL")
+            try? FileManager.default.removeItem(at: dir)
+            try? FileManager.default.removeItem(atPath: model.home + "/official.tsv")
+        }
+        model = try AppModel()
+        // Whatever an earlier run left behind
+        for i in model.pieces.indices.reversed() where model.pieces[i].imported { model.delete(.piece(i)) }
+        for i in model.folders.indices.reversed() { model.delete(.folder(i)) }
+
+        model.openOfficial()
+        eventually("no list yet") { !model.officialLoading }
+        XCTAssertNotNil(model.officialProblem)
+
+        let score = try Data(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../assets/scores/minuet-in-g.mxl").standardizedFileURL)
+        let index = "path\tbytes\ttitle\tcomposer\tcollection\tlevel\tlicense\tcredit\n"
+            + "scores/chopin/nocturnes/op-09-no-2.mxl\t\(score.count)\tNocturne, Op. 9 No. 2\tFrédéric Chopin\tNocturnes\t4\tCC BY 4.0\tSomebody\n"
+        try Data(index.utf8).write(to: dir.appendingPathComponent("index.tsv"))
+        model.loadOfficial()
+        eventually("the list") { model.official.count == 1 }
+        XCTAssertNil(model.officialProblem)
+        model.officialQuery = "2 9"
+        XCTAssertTrue(model.foundOfficial.isEmpty)
+        model.officialQuery = "frederic op9 no2"
+        let p = try XCTUnwrap(model.foundOfficial.first)
+        XCTAssertNil(p.piece)
+        XCTAssertEqual(p.license, "CC BY 4.0")
+
+        let before = model.pieces.count
+        for data in [nil, score.dropLast()] { // missing, cut short
+            try data?.write(to: file)
+            model.take(p)
+            eventually("refused") { model.officialJob == nil }
+            XCTAssertEqual(model.toast?.bad, true)
+            XCTAssertEqual(model.pieces.count, before)
+        }
+        try score.write(to: file)
+        model.take(p)
+        eventually("downloaded") { model.officialJob == nil }
+        XCTAssertEqual(model.pieces.last?.title, "Nocturne, Op. 9 No. 2")
+        XCTAssertEqual(model.folders, ["Frédéric Chopin"])
+        XCTAssertEqual(model.folder, 0)
+        XCTAssertEqual(model.official[0].piece, before)
+
+        // Chosen again it opens; the list is there without a network
+        try FileManager.default.removeItem(at: dir)
+        model.take(model.official[0])
+        XCTAssertEqual(model.screen, .play)
+        XCTAssertFalse(model.browsing)
+        model.close()
+        let again = try AppModel()
+        again.openOfficial()
+        XCTAssertEqual(again.official.first?.piece, before)
+        eventually("still the old list") { again.officialProblem != nil }
+        XCTAssertEqual(again.official.count, 1)
+        model.delete(.piece(before))
+        model.delete(.folder(0))
+    }
+
     func testMIDIKeyboardPlaysAndUnplugs() throws {
         var client = MIDIClientRef(), source = MIDIEndpointRef()
         MIDIClientCreateWithBlock("Test" as CFString, &client, nil)

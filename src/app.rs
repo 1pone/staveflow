@@ -2,11 +2,13 @@
 
 use crate::audio::{self, Audio, Cmd, Voice};
 use crate::engrave::{self, Engraving, LiveNote, MusicFont, Theme};
+use crate::fetch::Get;
 use crate::gfx::{Kitty, Mode};
 use crate::keys::{self, BG, DONE, HANDS, Keyboard, LIVE};
 use crate::lang::{self, tr};
 use crate::library::{self, Library};
 use crate::midi_in::MidiMsg;
+use crate::official::{self, Entry, Official};
 use crate::score::{Score, TimeMap};
 use crate::sounds::{self, Kind, Sounds};
 use crate::t;
@@ -18,7 +20,7 @@ use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Clear, Paragraph, Widget},
+    widgets::{Block, Clear, Paragraph, Widget, Wrap},
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -150,6 +152,8 @@ enum Modal {
     DeleteFolder(usize),
     Sounds(usize),
     DeleteSound(usize),
+    /// 官方曲库，占满整个窗口
+    Official,
 }
 
 /// 正在下载的音色，由系统自带的 curl 完成。
@@ -179,8 +183,34 @@ enum What {
     New(PathBuf),
 }
 
+/// 正在浏览的官方曲库。搜索词和位置一直留着，下次打开还在原处。
+struct Browse {
+    official: Official,
+    query: String,
+    /// 选中搜索结果里的第几首
+    sel: usize,
+    /// 正在取索引
+    index: Option<Get>,
+    /// 列表没能更新的原因
+    problem: Option<String>,
+    /// 正在下载的一首
+    piece: Option<(Entry, Get)>,
+}
+
+impl Browse {
+    fn found(&self) -> Vec<usize> {
+        self.official.find(&self.query)
+    }
+
+    fn selected(&self) -> Option<&Entry> {
+        let i = *self.found().get(self.sel)?;
+        self.official.list.get(i)
+    }
+}
+
 pub struct App {
     lib: Library,
+    browse: Browse,
     /// 选中曲库里的第几行，见 rows
     sel: usize,
     /// 打开着的文件夹
@@ -278,8 +308,17 @@ impl App {
                 })
             });
         let now = Instant::now();
+        let official = library::home().map(|h| Official::open(&h));
         App {
             lib,
+            browse: Browse {
+                official: official.unwrap_or_default(),
+                query: String::new(),
+                sel: 0,
+                index: None,
+                problem: None,
+                piece: None,
+            },
             sel: 0,
             folder: None,
             query: String::new(),
@@ -542,6 +581,127 @@ impl App {
         }
     }
 
+    // ---------- 官方曲库 ----------
+
+    /// 打开时先显示上次的列表，同时去取新的。
+    fn open_official(&mut self) {
+        self.modal = Some(Modal::Official);
+        self.fetch_index();
+    }
+
+    fn fetch_index(&mut self) {
+        let b = &mut self.browse;
+        b.problem = None;
+        match Get::start(&official::index_url(), official::MAX_INDEX) {
+            Ok(g) => b.index = Some(g),
+            Err(e) => b.problem = Some(format!("{e:#}")),
+        }
+    }
+
+    /// 离开时不在背后继续下载。
+    fn close_official(&mut self) {
+        self.modal = None;
+        self.browse.index = None;
+        self.stop_piece();
+    }
+
+    fn stop_piece(&mut self) {
+        if self.browse.piece.take().is_some() {
+            self.say(tr("Download stopped", "已停止下载"), false);
+        }
+    }
+
+    fn official_key(&mut self, k: KeyEvent) {
+        let b = &mut self.browse;
+        let last = b.found().len().saturating_sub(1);
+        match k.code {
+            KeyCode::Up => b.sel = b.sel.checked_sub(1).unwrap_or(last),
+            KeyCode::Down => b.sel = if b.sel < last { b.sel + 1 } else { 0 },
+            KeyCode::PageUp => b.sel = b.sel.saturating_sub(10),
+            KeyCode::PageDown => b.sel = (b.sel + 10).min(last),
+            KeyCode::Home => b.sel = 0,
+            KeyCode::End => b.sel = last,
+            KeyCode::Enter if b.official.list.is_empty() => {
+                if b.index.is_none() {
+                    self.fetch_index();
+                }
+            }
+            KeyCode::Enter => self.take_piece(),
+            KeyCode::Esc if !b.query.is_empty() => {
+                b.query.clear();
+                b.sel = 0;
+            }
+            KeyCode::Esc => self.close_official(),
+            _ => {
+                let old = b.query.clone();
+                typed(&mut b.query, k);
+                if b.query != old {
+                    b.sel = 0;
+                }
+            }
+        }
+    }
+
+    /// 已经有的直接打开，没有的下载，正在下载的停下。
+    fn take_piece(&mut self) {
+        let Some(e) = self.browse.selected().cloned() else {
+            return;
+        };
+        if let Some(i) = self.lib.official(&e) {
+            self.close_official();
+            self.reveal(i);
+            return self.open(i);
+        }
+        match &self.browse.piece {
+            Some((p, _)) if p.path == e.path => self.stop_piece(),
+            Some(_) => self.say(
+                tr(
+                    "Another piece is still downloading",
+                    "另一首还在下载，请稍候",
+                ),
+                true,
+            ),
+            None => match Get::start(&e.url(), e.bytes) {
+                Ok(g) => self.browse.piece = Some((e, g)),
+                Err(e) => self.say(t!("Download failed: {e:#}", "下载失败：{e:#}"), true),
+            },
+        }
+    }
+
+    fn update_official(&mut self) {
+        let b = &mut self.browse;
+        if let Some(r) = b.index.as_mut().and_then(Get::poll) {
+            b.index = None;
+            // 换了列表，选中的还是同一首
+            let old = b.selected().map(|e| e.path.clone());
+            match r.and_then(|index| b.official.receive(&index)) {
+                Ok(()) => {
+                    let list = &b.official.list;
+                    let same = |i: &usize| Some(&list[*i].path) == old.as_ref();
+                    b.sel = b.found().iter().position(same).unwrap_or(0);
+                }
+                Err(e) => b.problem = Some(format!("{e:#}")),
+            }
+        }
+        if let Some(r) = self.browse.piece.as_mut().and_then(|p| p.1.poll())
+            && let Some((e, _)) = self.browse.piece.take()
+        {
+            match r.and_then(|bytes| self.lib.download(&e, &bytes)) {
+                Ok(i) => {
+                    // 离开后就能看到它
+                    self.reveal(i);
+                    let t = &self.lib.items[i].title;
+                    let s = t!(
+                        "Downloaded “{t}”. Press Enter to play",
+                        "已下载《{t}》，回车开始演奏"
+                    );
+                    self.say(s, false);
+                }
+                Err(e) => self.say(t!("Download failed: {e:#}", "下载失败：{e:#}"), true),
+            }
+        }
+    }
+
     // ---------- 音色 ----------
 
     fn use_sound(&mut self, i: usize) {
@@ -744,6 +904,10 @@ impl App {
                 Some(Modal::Edit(f)) if f.at != 2 => {
                     f.text[f.at.min(2)].push_str(s.trim());
                 }
+                Some(Modal::Official) => {
+                    self.browse.query.push_str(s.trim());
+                    self.browse.sel = 0;
+                }
                 None if self.typing && !library::clean_path(&s).is_file() => {
                     self.query.push_str(s.trim());
                     self.sel = 0;
@@ -808,6 +972,7 @@ impl App {
                 _ => typed(text, k),
             },
             Modal::Edit(_) => self.form_key(k),
+            Modal::Official => self.official_key(k),
             Modal::Name { .. } => self.name_key(k),
             Modal::DeleteFolder(i) => {
                 let i = *i;
@@ -907,6 +1072,7 @@ impl App {
                 Err(e) => self.failed(e),
             },
             KeyCode::Char('f') => self.open_free(),
+            KeyCode::Char('o') => self.open_official(),
             KeyCode::Char('i') => {
                 self.modal = Some(Modal::Import {
                     text: String::new(),
@@ -1171,6 +1337,7 @@ impl App {
         let dt = self.last.elapsed().as_secs_f64();
         self.last = Instant::now();
         self.update_sounds();
+        self.update_official();
         while let Ok(m) = self.midi.try_recv() {
             match m {
                 MidiMsg::On(k, _) => self.note_on(k),
@@ -1274,7 +1441,9 @@ impl App {
         ])
         .split(area);
         let (head, body, foot) = (v[0], v[1], v[2]);
-        if matches!(self.screen, Screen::Library) {
+        if matches!(self.modal, Some(Modal::Official)) {
+            self.draw_official(f.buffer_mut(), head, body, foot);
+        } else if matches!(self.screen, Screen::Library) {
             self.draw_library(f, head, body, foot);
         } else {
             let r = Layout::vertical([Constraint::Ratio(1, 3); 3]).split(body);
@@ -1502,6 +1671,7 @@ impl App {
             hint(buf, foot, &keys);
             let mut keys = vec![
                 ("f", tr("Free play", "自由演奏")),
+                ("o", tr("Official library", "官方曲库")),
                 ("i", tr("Import", "导入乐谱")),
                 ("s", tr("Sound", "音色")),
                 ("l", tr("中文", "English")),
@@ -1748,8 +1918,176 @@ impl App {
                 ];
                 boxed(buf, tr("Delete", "删除"), l);
             }
-            None => {}
+            Some(Modal::Official) | None => {}
         }
+    }
+
+    /// 上面是搜索词，中间是按作曲家和作品集分组的列表，下面是选中那一首的许可证和来源。
+    fn draw_official(&self, buf: &mut Buffer, head: Rect, body: Rect, foot: Rect) {
+        let b = &self.browse;
+        let list = &b.official.list;
+        let row = |y: u16| Rect::new(body.x, body.y + y, body.width, 1);
+        Line::from(vec![
+            Span::styled(
+                " 𝄞 Staveflow ",
+                Style::new().fg(ACCENT).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                t!(
+                    "Official library · {}",
+                    "官方曲库 {}",
+                    count(b.official.list.len())
+                ),
+                Style::new().fg(DIM),
+            ),
+        ])
+        .render(head, buf);
+        let mut search = vec![
+            Span::styled(tr(" Search: ", " 搜索："), Style::new().fg(ACCENT)),
+            Span::raw(format!("{}█", b.query)),
+        ];
+        if b.query.is_empty() {
+            search.push(Span::styled(
+                tr(
+                    " title, composer, nickname, or a number such as op9 no2",
+                    " 曲名、作曲家、俗称，或作品号，如 op9 no2",
+                ),
+                Style::new().fg(DIM),
+            ));
+        }
+        Line::from(search).render(row(0), buf);
+        let bad = Style::new().fg(Color::Rgb(255, 130, 120));
+        let (state, st) = match &b.problem {
+            _ if b.index.is_some() => (
+                tr(" Loading the list…", " 正在载入列表…").into(),
+                Style::new().fg(DIM),
+            ),
+            Some(e) if list.is_empty() => (
+                t!(" {e}. Press Enter to try again", " {e}。按回车重试"),
+                bad,
+            ),
+            Some(e) => (
+                t!(
+                    " {e}. This is the list from last time",
+                    " {e}。这是上次的列表"
+                ),
+                bad,
+            ),
+            None if list.is_empty() => (
+                tr(" There are no pieces yet", " 还没有乐曲").into(),
+                Style::new().fg(DIM),
+            ),
+            None => (String::new(), Style::new()),
+        };
+        Line::styled(state, st).render(row(1), buf);
+
+        // 作曲家或作品集变了就先写一行标题
+        let found = b.found();
+        let mut lines = vec![];
+        let mut group = "";
+        let mut sel = 0;
+        for (n, &i) in found.iter().enumerate() {
+            let e = &list[i];
+            let g = e.path.rsplit_once('/').map_or("", |p| p.0);
+            if g != group {
+                group = g;
+                lines.push(Err(e));
+            }
+            if n == b.sel {
+                sel = lines.len();
+            }
+            lines.push(Ok((n, e)));
+        }
+        if found.is_empty() && !list.is_empty() {
+            Line::styled(
+                tr("    Nothing found", "    没有找到"),
+                Style::new().fg(DIM),
+            )
+            .render(row(3), buf);
+        }
+        let rows = body.height.saturating_sub(7) as usize;
+        let top = sel
+            .saturating_sub(rows / 2)
+            .min(lines.len().saturating_sub(rows));
+        for (y, l) in lines.iter().skip(top).take(rows).enumerate() {
+            let r = Rect::new(body.x + 1, body.y + 2 + y as u16, body.width - 2, 1);
+            let (n, e) = match l {
+                Ok(l) => *l,
+                Err(e) => {
+                    let s = format!("{} · {}", e.composer(), e.collection());
+                    Line::styled(s, Style::new().fg(ACCENT)).render(r, buf);
+                    continue;
+                }
+            };
+            let on = n == b.sel;
+            let state = match &b.piece {
+                Some((p, g)) if p.path == e.path => {
+                    let percent = g.received() * 100 / e.bytes.max(1);
+                    t!("downloading {percent}%", "正在下载 {percent}%")
+                }
+                _ if self.lib.official(e).is_some() => tr("in your library", "已在曲库").into(),
+                _ => format!("{} KB", e.bytes.div_ceil(1000)),
+            };
+            let st = if on {
+                Style::new()
+                    .bg(Color::Rgb(38, 52, 72))
+                    .fg(Color::White)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::new().fg(FG)
+            };
+            buf.set_style(r, st);
+            let c = Layout::horizontal([
+                Constraint::Length(3),
+                Constraint::Min(24),
+                Constraint::Length(7),
+                Constraint::Length(17),
+            ])
+            .split(r);
+            let cells = [
+                if on { " ▶" } else { "" },
+                e.title(),
+                &dots(e.level),
+                &state,
+            ];
+            for (c, s) in c.iter().zip(cells) {
+                let width = c.width.saturating_sub(1);
+                Paragraph::new(s).render(Rect { width, ..*c }, buf);
+            }
+        }
+        if let Some(e) = found.get(b.sel).map(|&i| &list[i]) {
+            let r = Rect {
+                x: body.x + 1,
+                y: body.bottom().saturating_sub(4),
+                width: body.width - 2,
+                height: 4,
+            };
+            let l = vec![
+                Line::raw(e.title()),
+                Line::styled(
+                    format!("{} · {}", e.license, e.credit),
+                    Style::new().fg(DIM),
+                ),
+                Line::styled(e.source.as_str(), Style::new().fg(DIM)),
+            ];
+            Paragraph::new(l).wrap(Wrap { trim: true }).render(r, buf);
+        }
+        let on = found.get(b.sel).map(|&i| &list[i]);
+        let enter = match on {
+            None if list.is_empty() => tr("Try again", "重试"),
+            Some(e) if self.lib.official(e).is_some() => tr("Play", "演奏"),
+            Some(e) if b.piece.as_ref().is_some_and(|p| p.0.path == e.path) => {
+                tr("Stop", "停止下载")
+            }
+            _ => tr("Download", "下载"),
+        };
+        let esc = if b.query.is_empty() {
+            tr("Back", "返回")
+        } else {
+            tr("Clear the search", "清空搜索")
+        };
+        let keys = [("↑↓", tr("Select", "选择")), ("Enter", enter), ("Esc", esc)];
+        hint(buf, foot, &keys);
     }
 
     fn draw_stage(
