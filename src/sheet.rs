@@ -3,7 +3,9 @@
 //! 单位和 engrave.rs 一样是线间距。每行的图元各有自己的坐标：x 从行的左端算起，y 以这一行
 //! 上谱表最上线为 0。音符间距按时值疏密，拉伸对齐时只动间距，符号大小不变。
 
-use crate::engrave::{Engraving, Prim, Shape2, Spot, clef_at, head, sym};
+use crate::engrave::{
+    Engraving, Prim, Shape2, Spot, clef_at, flagged, head, rest_glyph, rest_sides, sym,
+};
 use crate::score::{Clef, Score, TPQ};
 use std::collections::HashMap;
 use std::ops::Range;
@@ -58,6 +60,8 @@ struct Bar {
     clef: [Option<Clef>; 2],
     /// 开头换调换拍占的宽度
     change: f32,
+    /// 最后一个音和小节线之间的空
+    tail: f32,
 }
 
 impl Bar {
@@ -88,7 +92,7 @@ impl Bar {
             x += (o.natural * s).max(0.5);
         }
         for (u, c) in used.iter().zip(&self.clef) {
-            x = x.max(u + 0.5 + if c.is_some() { CLEF_W } else { 0.0 });
+            x = x.max(u + self.tail + if c.is_some() { CLEF_W } else { 0.0 });
         }
         v.push(x);
         v
@@ -99,7 +103,8 @@ impl Bar {
     }
 }
 
-fn bars(sc: &Score) -> Vec<Bar> {
+fn bars(sc: &Score, clefs: &[Clef]) -> Vec<Bar> {
+    let flags = flagged(sc);
     let mut rests: Vec<_> = sc.rests.iter().filter(|r| !r.full_measure).collect();
     rests.sort_by_key(|r| r.start);
     let (mut ni, mut ri) = (0, 0);
@@ -136,7 +141,8 @@ fn bars(sc: &Score) -> Vec<Bar> {
         for r in rests {
             let o = &mut onsets[ticks.partition_point(|&t| t < r.start)];
             let e = o.reach[r.staff as usize & 1].get_or_insert((HALF, HALF));
-            e.1 = e.1.max(0.9 + f32::from(r.shape.dots) * 0.5);
+            let w = glyph_extent(rest_glyph(r).0).2 - 0.5;
+            e.1 = e.1.max(w + 0.1 + f32::from(r.shape.dots) * 0.5);
         }
         let mut i = 0;
         while i < notes.len() {
@@ -170,13 +176,18 @@ fn bars(sc: &Score) -> Vec<Bar> {
                 let mut right = HALF + if second { 1.0 } else { 0.0 };
                 if dots > 0 {
                     right += 0.35 + f32::from(dots) * 0.55;
-                } else if chord
-                    .iter()
-                    .any(|n| n.shape.base >= 3 && n.beam == crate::score::Beam::None)
-                {
-                    right += 0.7;
                 }
-                e.1 = e.1.max(right);
+                // 单个符尾：符杆朝上时挂在音头右边，朝下时在左边
+                let flag = chord
+                    .iter()
+                    .zip(clefs[n0 + i..].iter().zip(&flags[n0 + i..]))
+                    .filter(|(_, (_, flag))| **flag)
+                    .map(|(n, (c, _))| {
+                        let up = n.stem_up.unwrap_or(c.top_step() - n.step > 4);
+                        if up { HALF + 1.1 } else { 1.25 - HALF }
+                    })
+                    .fold(0.0, f32::max);
+                e.1 = e.1.max(right).max(flag + if second { 1.0 } else { 0.0 });
             }
             e.0 = e.0.max(left);
             i = j;
@@ -185,6 +196,12 @@ fn bars(sc: &Score) -> Vec<Bar> {
             onsets,
             clef: [None; 2],
             change: 0.0,
+            // 终止线有两条
+            tail: if mi + 1 == sc.measures.len() {
+                1.4
+            } else {
+                0.5
+            },
         };
         for &(t, st, c) in sc
             .clef_changes
@@ -267,10 +284,10 @@ fn breaks(bars: &[Bar], width: f32, head: &dyn Fn(usize) -> f32) -> Vec<Range<us
 }
 
 /// 图元的上下边界。字形取的是 Bravura 的外框，略放宽。
-fn extent(p: &Prim) -> (f32, f32) {
+pub(crate) fn extent(p: &Prim) -> (f32, f32) {
     match p.s {
         Shape2::Glyph(c, _, y, s) => {
-            let (up, down) = glyph_extent(c);
+            let (up, down, _) = glyph_extent(c);
             (y - up * s, y + down * s)
         }
         Shape2::Line(_, a, _, b, _) => (a.min(b), a.max(b)),
@@ -279,27 +296,35 @@ fn extent(p: &Prim) -> (f32, f32) {
     }
 }
 
-fn glyph_extent(c: char) -> (f32, f32) {
+/// 字形从原点往上、往下、往右伸出多少。
+pub(crate) fn glyph_extent(c: char) -> (f32, f32, f32) {
     match c as u32 {
-        0xE050 => (4.4, 2.7),
-        0xE05C => (2.1, 2.1),
-        0xE062 => (1.1, 2.6),
-        0xE0A2..=0xE0A4 => (0.55, 0.55),
-        0xE1E7 => (0.25, 0.25),
+        0xE050 => (4.4, 2.7, 2.7),
+        0xE05C => (2.1, 2.1, 2.8),
+        0xE062 => (1.1, 2.6, 2.8),
+        0xE0A2 => (0.5, 0.5, 1.7),
+        0xE0A3 | 0xE0A4 => (0.5, 0.5, 1.2),
+        0xE1E7 => (0.25, 0.25, 0.4),
         // 符尾挂在符杆梢上：朝上的往下垂，朝下的往上翘；三十二分以上还要多出头
-        0xE240 | 0xE242 | 0xE244 => (0.7, 3.3),
-        0xE241 | 0xE243 | 0xE245 => (3.3, 0.7),
-        0xE246 | 0xE248 => (2.2, 3.3),
-        0xE247 | 0xE249 => (3.3, 2.4),
-        0xE260 | 0xE264 => (1.8, 0.75),
-        0xE261 | 0xE262 => (1.45, 1.45),
-        0xE263 => (0.55, 0.55),
-        0xE4E3..=0xE4E4 => (0.6, 0.6),
-        0xE4E5..=0xE4E7 => (1.55, 2.05),
-        0xE4E8..=0xE4EA => (2.8, 3.1),
-        0xE510 => (1.9, 0.2),
-        0xE880..=0xE889 => (1.6, 0.2),
-        _ => (1.1, 1.1),
+        0xE240 | 0xE242 | 0xE244 => (0.7, 3.3, 1.15),
+        0xE241 | 0xE243 | 0xE245 => (3.3, 0.7, 1.25),
+        0xE246 | 0xE248 => (2.2, 3.3, 1.15),
+        0xE247 | 0xE249 => (3.3, 2.4, 1.15),
+        0xE260 => (1.8, 0.75, 0.95),
+        0xE261 | 0xE262 => (1.45, 1.45, 1.0),
+        0xE263 => (0.55, 0.55, 1.0),
+        0xE264 => (1.8, 0.75, 1.65),
+        0xE4E3 => (0.05, 0.55, 1.15),
+        0xE4E4 => (0.6, 0.05, 1.15),
+        0xE4E5 => (1.5, 1.5, 1.1),
+        0xE4E6 => (0.75, 1.0, 1.0),
+        0xE4E7 => (0.75, 2.0, 1.3),
+        0xE4E8 => (1.75, 2.0, 1.5),
+        0xE4E9 => (1.75, 3.05, 1.7),
+        0xE4EA => (2.8, 3.05, 1.95),
+        0xE510 => (1.9, 0.2, 5.0),
+        0xE880..=0xE889 => (1.6, 0.2, 1.5),
+        _ => (1.1, 1.1, 2.0),
     }
 }
 
@@ -312,7 +337,8 @@ impl Sheet {
             .iter()
             .map(|n| clef_at(sc, n.start, n.staff))
             .collect();
-        let bars = bars(sc);
+        let bars = bars(sc, &clefs);
+        let sides = rest_sides(sc);
         // 换拍的那一行才写拍号
         let time = |m: usize| {
             let t = sc.measures[m].time;
@@ -364,7 +390,7 @@ impl Sheet {
         let mut note_x = vec![0.0; sc.notes.len()];
         let mut rest_x = vec![0.0; sc.rests.len()];
         for (ri, r) in rows.iter().enumerate() {
-            let bass_y = bass_gap(sc, &clefs, r);
+            let bass_y = bass_gap(sc, &clefs, &sides, r);
             for s in &mut spots[r.clone()] {
                 *s = Spot { row: ri, bass_y };
             }
@@ -545,7 +571,7 @@ impl Sheet {
 }
 
 /// 一行里两行谱表的距离：同一拍前后，上谱表垂下来的音和符杆不碰到下谱表伸上去的。
-fn bass_gap(sc: &Score, clefs: &[Clef], r: &Range<usize>) -> f32 {
+fn bass_gap(sc: &Score, clefs: &[Clef], sides: &[Option<(f32, f32)>], r: &Range<usize>) -> f32 {
     let (from, last) = (sc.measures[r.start].start, &sc.measures[r.end - 1]);
     let end = last.start + last.len;
     let a = sc.notes.partition_point(|n| n.start < from);
@@ -570,6 +596,36 @@ fn bass_gap(sc: &Score, clefs: &[Clef], r: &Range<usize>) -> f32 {
             e.0 = e.0.max(y + if up { 0.5 } else { stem });
         } else {
             e.1 = e.1.min(y - if up { stem } else { 0.5 });
+        }
+    }
+    // 让到两行谱表中间来的休止符，在同拍别的声部外面
+    for (q, side) in sc.rests.iter().zip(sides) {
+        let Some((dir, away)) = *side else { continue };
+        let inner = if q.staff == 0 { 1.0 } else { -1.0 };
+        if dir != inner || !(from..end).contains(&q.start) {
+            continue;
+        }
+        let (g, mid) = rest_glyph(q);
+        let (up, down, _) = glyph_extent(g);
+        let i = sc.notes.partition_point(|n| n.start < q.start);
+        let j = sc.notes.partition_point(|n| n.start <= q.start);
+        let y = sc.notes[i..j]
+            .iter()
+            .zip(&clefs[i..j])
+            .filter(|(n, _)| n.staff == q.staff && n.voice != q.voice)
+            .map(|(n, c)| {
+                let y = (c.top_step() - n.step) as f32 / 2.0;
+                // 符杆也朝中间时，还要越过它和符杠
+                let stem = n.shape.base > 0 && n.stem_up == Some(q.staff == 1);
+                y + inner * if stem { 3.9 } else { 0.65 }
+            });
+        let e = &mut beats[((q.start - from) / TPQ) as usize];
+        if q.staff == 0 {
+            let y = y.fold(mid + away, |a, y| a.max((y + up).ceil()));
+            e.0 = e.0.max(y + down);
+        } else {
+            let y = y.fold(mid - away, |a, y| a.min((y - down).floor()));
+            e.1 = e.1.min(y - up);
         }
     }
     beats
@@ -606,8 +662,10 @@ mod tests {
             let b = face.glyph_index(c).and_then(|g| face.glyph_bounding_box(g));
             let b = b.unwrap();
             let (up, down) = (f32::from(b.y_max) * k, -f32::from(b.y_min) * k);
-            let (u, d) = glyph_extent(c);
-            assert!(u >= up && d >= down, "{c:?} {up} {down}");
+            let (u, d, r) = glyph_extent(c);
+            let right = f32::from(b.x_max) * k;
+            assert!(r > right - 0.01, "{c:?} {right}");
+            assert!(u > up - 0.01 && d > down - 0.01, "{c:?} {up} {down}");
             assert!(u < up + 1.2 && d < down + 1.2, "{c:?} {up} {down}");
         }
     }

@@ -4,6 +4,7 @@
 //! 每个小节内部匀速，小节之间的宽度按最密的音符决定，所以滚动既平稳又不会挤在一起。
 
 use crate::score::*;
+use crate::sheet::{extent, glyph_extent};
 use std::collections::HashMap;
 use tiny_skia::{
     Color, FillRule, Paint, Path, PathBuilder, Pixmap, PremultipliedColorU8, Rect, Stroke,
@@ -22,6 +23,8 @@ pub mod sym {
     pub const DOT: char = '\u{E1E7}';
     pub const BRACE: char = '\u{E000}';
     pub const OTTAVA: char = '\u{E510}';
+    pub const REST_WHOLE: char = '\u{E4E3}';
+    pub const REST_HALF: char = '\u{E4E4}';
 }
 
 fn accidental_glyph(a: i32) -> char {
@@ -149,6 +152,213 @@ pub(crate) fn clef_at(sc: &Score, tick: i64, staff: u8) -> Clef {
         .map_or(ms.clefs[staff as usize], |c| c.2)
 }
 
+/// 符杠把哪些和弦连在一起。lows 是各个和弦最低的音，返回的是它们的下标。
+fn beam_groups(sc: &Score, lows: &[usize]) -> Vec<Vec<usize>> {
+    let mut groups: Vec<Vec<usize>> = vec![];
+    let mut open: HashMap<(u16, bool), usize> = HashMap::new();
+    for (ci, &low) in lows.iter().enumerate() {
+        let n = &sc.notes[low];
+        let key = (n.voice, n.grace > 0);
+        match n.beam {
+            Beam::Begin => {
+                open.insert(key, groups.len());
+                groups.push(vec![ci]);
+            }
+            Beam::Continue => {
+                if let Some(&g) = open.get(&key) {
+                    groups[g].push(ci);
+                }
+            }
+            Beam::End => {
+                if let Some(g) = open.remove(&key) {
+                    groups[g].push(ci);
+                }
+            }
+            Beam::None => {}
+        }
+    }
+    groups.retain(|g| g.len() >= 2);
+    groups
+}
+
+/// 哪些音自己带符尾：没有写符杠，或者写了却凑不成一组。
+pub(crate) fn flagged(sc: &Score) -> Vec<bool> {
+    let mut map: HashMap<(i64, u8, u8, u16), usize> = HashMap::new();
+    let mut lows: Vec<usize> = vec![];
+    let chord: Vec<usize> = (sc.notes.iter().enumerate())
+        .map(|(i, n)| {
+            let c = *map
+                .entry((n.start, n.grace, n.staff, n.voice))
+                .or_insert_with(|| {
+                    lows.push(i);
+                    lows.len() - 1
+                });
+            if n.step < sc.notes[lows[c]].step {
+                lows[c] = i;
+            }
+            c
+        })
+        .collect();
+    let mut flag: Vec<bool> = lows.iter().map(|&i| sc.notes[i].shape.base >= 3).collect();
+    for c in beam_groups(sc, &lows).into_iter().flatten() {
+        flag[c] = false;
+    }
+    chord.into_iter().map(|c| flag[c]).collect()
+}
+
+/// 休止符的字形，以及单声部时它在谱表里的 y。
+pub(crate) fn rest_glyph(r: &Rest) -> (char, f32) {
+    let base = if r.full_measure {
+        0
+    } else {
+        r.shape.base.min(7)
+    };
+    let g = char::from_u32(sym::REST_WHOLE as u32 + u32::from(base)).unwrap();
+    (g, if base == 0 { 1.0 } else { 2.0 })
+}
+
+/// 每个休止符该往哪边让：-1 上、1 下，以及先让几间；没有别的声部时为 0，留在谱表中间。
+/// 几个声部同时有一样的休止符时只画一个，其余为 None。
+pub(crate) fn rest_sides(sc: &Score) -> Vec<Option<(f32, f32)>> {
+    let mut order: Vec<usize> = (0..sc.rests.len()).collect();
+    order.sort_by_key(|&i| sc.measure_at(sc.rests[i].start));
+    let mut out = vec![None; sc.rests.len()];
+    for group in order
+        .chunk_by(|&a, &b| sc.measure_at(sc.rests[a].start) == sc.measure_at(sc.rests[b].start))
+    {
+        let m = &sc.measures[sc.measure_at(sc.rests[group[0]].start)];
+        let a = sc.notes.partition_point(|n| n.start < m.start);
+        let b = sc.notes.partition_point(|n| n.start < m.start + m.len);
+        for (k, &i) in group.iter().enumerate() {
+            let r = &sc.rests[i];
+            let same = |j: usize| {
+                let q = &sc.rests[j];
+                (q.start, q.staff, q.shape.base, q.shape.dots, q.full_measure)
+                    == (r.start, r.staff, r.shape.base, r.shape.dots, r.full_measure)
+            };
+            if group[..k].iter().any(|&j| same(j)) {
+                continue;
+            }
+            let own: Vec<u16> = group
+                .iter()
+                .filter(|&&j| same(j))
+                .map(|&j| sc.rests[j].voice)
+                .collect();
+            let meets = |start: i64, dur: i64, staff: u8, voice: u16| {
+                staff == r.staff
+                    && start < r.start + r.dur
+                    && r.start < start + dur
+                    && !own.contains(&voice)
+            };
+            let notes = &sc.notes[a..b];
+            let mut others: Vec<u16> = notes
+                .iter()
+                .filter(|n| meets(n.start, n.dur, n.staff, n.voice))
+                .map(|n| n.voice)
+                .collect();
+            let away = if others.is_empty() { 1.0 } else { 2.0 };
+            if others.is_empty() {
+                let rests = group.iter().map(|&j| &sc.rests[j]);
+                others = rests
+                    .filter(|q| meets(q.start, q.dur, q.staff, q.voice))
+                    .map(|q| q.voice)
+                    .collect();
+            }
+            if others.is_empty() {
+                out[i] = Some((0.0, 0.0));
+                continue;
+            }
+            // 比邻近的音谁高、这个小节里符杆的方向，都分不出就看声部的次序
+            let lane = |voices: &[u16]| {
+                let mut stems = [false; 2];
+                let mut near: Option<(i64, i32)> = None;
+                for n in notes {
+                    if n.staff != r.staff || n.grace > 0 || !voices.contains(&n.voice) {
+                        continue;
+                    }
+                    if let Some(up) = n.stem_up {
+                        stems[usize::from(up)] = true;
+                    }
+                    let far = (n.start - r.start).abs();
+                    if near.is_none_or(|(d, _)| far < d) {
+                        near = Some((far, n.step));
+                    }
+                }
+                let stem = i32::from(stems[1]) - i32::from(stems[0]);
+                (stem, near.map(|n| n.1))
+            };
+            let (p, q) = (lane(&own), lane(&others));
+            let up = match (p.1, q.1) {
+                // 两个声部符杆一上一下时听符杆的，除非音高差得很远
+                (Some(a), Some(b)) if a != b && (p.0 * q.0 >= 0 || (a - b).abs() >= 5) => a > b,
+                _ if p.0 != q.0 => p.0 > q.0,
+                _ => own.iter().min() < others.iter().min(),
+            };
+            // 全休止符往上一间就挂在最上面一条线上了
+            let away = if up && rest_glyph(r).0 == sym::REST_WHOLE {
+                1.0
+            } else {
+                away
+            };
+            out[i] = Some((if up { -1.0 } else { 1.0 }, away));
+        }
+    }
+    out
+}
+
+/// 音符已经占住的地方，按横向每 CELL 间一格存放。框是左、上、右、下。
+struct Ink(HashMap<(usize, i32), Vec<[f32; 4]>>);
+
+impl Ink {
+    const CELL: f32 = 4.0;
+
+    fn new(prims: &[Prim], rows: &[usize]) -> Ink {
+        let mut ink = Ink(HashMap::new());
+        for (p, &row) in prims.iter().zip(rows).filter(|(p, _)| p.tint.is_some()) {
+            let (top, bottom) = extent(p);
+            match p.s {
+                Shape2::Glyph(c, x, _, s) => {
+                    ink.add(row, [x, top, x + glyph_extent(c).2 * s, bottom])
+                }
+                Shape2::Line(x, ..) => ink.add(row, [x, top, x, bottom]),
+                // 斜的符杠一小段一小段地算
+                Shape2::Beam(x0, y0, x1, y1, t) => {
+                    let n = (x1 - x0).ceil().max(1.0);
+                    for i in 0..n as i32 {
+                        let at = |i: i32| {
+                            let k = i as f32 / n;
+                            (x0 + (x1 - x0) * k, y0 + (y1 - y0) * k)
+                        };
+                        let ((xa, ya), (xb, yb)) = (at(i), at(i + 1));
+                        ink.add(row, [xa, ya.min(yb), xb, ya.max(yb) + t]);
+                    }
+                }
+                Shape2::Tie(..) => {}
+            }
+        }
+        ink
+    }
+
+    fn cells(b: [f32; 4]) -> std::ops::RangeInclusive<i32> {
+        (b[0] / Ink::CELL).floor() as i32..=(b[2] / Ink::CELL).floor() as i32
+    }
+
+    fn add(&mut self, row: usize, b: [f32; 4]) {
+        for c in Ink::cells(b) {
+            self.0.entry((row, c)).or_default().push(b);
+        }
+    }
+
+    /// 上下还要留一点空。
+    fn clear(&self, row: usize, [x0, y0, x1, y1]: [f32; 4]) -> bool {
+        let b = [x0 - 0.1, y0 - 0.15, x1 + 0.1, y1 + 0.15];
+        Ink::cells(b)
+            .filter_map(|c| self.0.get(&(row, c)))
+            .flatten()
+            .all(|o| o[0] > b[2] || b[0] > o[2] || o[1] > b[3] || b[1] > o[3])
+    }
+}
+
 impl Engraving {
     /// 还没有画任何东西的一张纸。
     pub(crate) fn blank(sc: &Score, bass_y: f32, top: f32, bottom: f32) -> Engraving {
@@ -200,6 +410,7 @@ impl Engraving {
         );
 
         // ---- 横向位置 ----
+        let flags = flagged(sc);
         let mut x = 0.0f32;
         let mut note_x = vec![0.0f32; sc.notes.len()];
         let mut rest_x = vec![0.0f32; sc.rests.len()];
@@ -276,7 +487,22 @@ impl Engraving {
                 .min()
                 .unwrap_or(TPQ) as f32
                 / TPQ as f32;
-            let ppq = (if has_acc { 3.2 } else { 2.3 } / min_gap).clamp(4.5, 26.0) / TPQ as f32;
+            // 符尾后面跟着临时记号，要多留一点
+            let has_flag = has_acc
+                && ns.clone().filter(|&i| flags[i]).any(|i| {
+                    let a = &sc.notes[i];
+                    sc.notes[ns.clone()].iter().any(|b| {
+                        b.accidental.is_some()
+                            && b.staff == a.staff
+                            && (1..=a.dur).contains(&(b.start - a.start))
+                    })
+                });
+            let (gap, most) = match (has_flag, has_acc) {
+                (true, _) => (3.7, 32.0),
+                (_, true) => (3.2, 26.0),
+                _ => (2.3, 26.0),
+            };
+            let ppq = (gap / min_gap).clamp(4.5, most) / TPQ as f32;
             let xt = |t: i64| x0 + (t - m.start) as f32 * ppq;
             for i in ns.clone() {
                 note_x[i] = xt(sc.notes[i].start)
@@ -568,28 +794,8 @@ impl Engraving {
         }
 
         // ---- 符杆、符尾、符杠 ----
-        let mut groups: Vec<Vec<usize>> = vec![];
-        let mut open: HashMap<(u16, bool), usize> = HashMap::new();
-        for (ci, c) in chords.iter().enumerate() {
-            let key = (c.voice, c.grace > 0);
-            match sc.notes[c.notes[0]].beam {
-                Beam::Begin => {
-                    open.insert(key, groups.len());
-                    groups.push(vec![ci]);
-                }
-                Beam::Continue => {
-                    if let Some(&g) = open.get(&key) {
-                        groups[g].push(ci);
-                    }
-                }
-                Beam::End => {
-                    if let Some(g) = open.remove(&key) {
-                        groups[g].push(ci);
-                    }
-                }
-                Beam::None => {}
-            }
-        }
+        let lows: Vec<usize> = chords.iter().map(|c| c.notes[0]).collect();
+        let mut groups = beam_groups(sc, &lows);
         // 换行处断成两组
         if !edges.is_empty() {
             groups = groups
@@ -727,47 +933,52 @@ impl Engraving {
         }
 
         // ---- 休止符 ----
-        for (i, r) in sc.rests.iter().enumerate() {
+        let mut ink = Ink::new(&e.prims, &e.rows);
+        for (r, (&x, side)) in sc.rests.iter().zip(rest_x.iter().zip(rest_sides(sc))) {
+            let Some((dir, away)) = side else { continue };
             let at = spots[sc.measure_at(r.start)];
             e.row = at.row;
             let y0 = if r.staff == 1 { at.bass_y } else { 0.0 };
-            let y = y0
-                + if r.full_measure || r.shape.base == 0 {
-                    1.0
-                } else {
-                    2.0
-                };
-            // 同一谱表另一声部有音时，休止符让开
-            let busy = |up: bool| {
-                ups.contains_key(&(r.start, r.staff)) == up
-                    && chords
-                        .iter()
-                        .any(|c| c.start == r.start && c.staff == r.staff && c.voice != r.voice)
+            let (g, mid) = rest_glyph(r);
+            let (up, down, right) = glyph_extent(g);
+            let x = x - 0.5;
+            let dots = if r.full_measure { 0 } else { r.shape.dots };
+            let w = right + f32::from(dots) * 0.5;
+            // 同拍另一声部离这一侧最近的音头，休止符总在它外面
+            let edge = chords[chords.partition_point(|c| c.start < r.start)..]
+                .iter()
+                .take_while(|c| c.start == r.start)
+                .filter(|c| c.staff == r.staff && c.voice != r.voice)
+                .map(|c| if dir < 0.0 { c.hi } else { -c.lo })
+                .fold(f32::MAX, f32::min);
+            let area = |k: f32| {
+                let y = y0 + mid + k;
+                [x, y - up, x + w, y + down]
             };
-            let y = if r.full_measure {
-                y
-            } else if busy(true) {
-                y + 2.0
-            } else if busy(false) {
-                y - 2.0
-            } else {
-                y
-            };
-            let base = if r.full_measure {
-                0
-            } else {
-                r.shape.base.min(7)
-            };
-            let g = char::from_u32(0xE4E3 + u32::from(base)).unwrap();
-            let x = rest_x[i] - 0.5;
+            // 整间地挪，近的先试；往回只能退到谱表中间
+            let k = (0..=16)
+                .flat_map(|n| [n as f32, -n as f32])
+                .filter(|n| dir == 0.0 || *n >= -away)
+                .map(|n| if dir == 0.0 { n } else { dir * (away + n) })
+                .find(|&k| {
+                    (dir == 0.0 || -dir * (y0 + mid + k) < edge) && ink.clear(at.row, area(k))
+                })
+                .unwrap_or(dir * away);
+            let area = area(k);
+            ink.add(at.row, area);
+            // 横幅的上下边界是按音符定的，让出去的休止符也要画得下
+            e.top = e.top.min(area[1] - 0.5);
+            e.bottom = e.bottom.max(area[3] + 0.5);
+            let y = y0 + mid + k;
             e.push(x, 1.2, Shape2::Glyph(g, x, y, 1.0), None);
-            for d in 0..if r.full_measure { 0 } else { r.shape.dots } {
-                e.push(
-                    x,
-                    1.8,
-                    Shape2::Glyph(sym::DOT, x + 1.4 + f32::from(d) * 0.5, y - 0.5, 1.0),
-                    None,
-                );
+            // 全、二分休止符离开五线后要有一小段线，才分得清是哪一种
+            if matches!(g, sym::REST_WHOLE | sym::REST_HALF) && !(-0.1..4.1).contains(&(mid + k)) {
+                let (a, b) = (x - 0.35, x + right + 0.35);
+                e.push(a, b - a, Shape2::Line(a, y, b, y, 0.14), None);
+            }
+            for d in 0..dots {
+                let dx = x + right + 0.3 + f32::from(d) * 0.5;
+                e.push(dx, 0.4, Shape2::Glyph(sym::DOT, dx, y - 0.5, 1.0), None);
             }
         }
 
