@@ -139,6 +139,28 @@ fn trills_fit_the_note() {
 }
 
 #[test]
+fn a_wavy_line_trills_every_note_below_it() {
+    // 肖邦 Op. 62 No. 1：一条波浪线盖住几个音，收尾写在最后一个要颤的音上
+    let start = orn("<trill-mark/><wavy-line type=\"start\"/>");
+    let stop = orn("<wavy-line type=\"stop\"/>");
+    let bar = note("E5", 4, 1, 1, &start)
+        + &note("D5", 4, 1, 1, "")
+        + &note("C5", 4, 1, 1, &stop)
+        + &note("B4", 4, 1, 1, "")
+        + BACK
+        + &note("C4", 4, 2, 1, "")
+        + &note("E4", 4, 2, 1, "");
+    let s = score("Chopin", 0, &[bar]);
+    let count = |midi: u8, beat: i64| {
+        let at = |p: &&PlayNote| p.midi == midi && p.start / TPQ == beat;
+        s.play.iter().filter(at).count()
+    };
+    assert!(count(76, 0) > 4 && count(74, 1) > 4 && count(72, 2) > 4);
+    // 后面的音和别的声部照常
+    assert_eq!([count(71, 3), count(60, 0), count(64, 1)], [1, 1, 1]);
+}
+
+#[test]
 fn an_ornament_belongs_to_the_top_of_the_chord() {
     let s = score(
         "Chopin",
