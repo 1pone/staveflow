@@ -224,7 +224,7 @@ iOS 版在 [`ios/`](ios/README.zh-CN.md#构建)，网页版在 [`web/`](web/READ
 - 施坦威 B（下载）：Versilian Studios 的 [Versilian Community Sample Library](https://github.com/sgossner/VCSL) 中的 *Grand Piano, Steinway B*，[CC0 1.0](https://github.com/sgossner/VCSL/blob/master/LICENSE)。用同一个脚本做了修改：采样缩短并加循环，去掉低频噪声，各键、各档响度对齐。
 - 乐谱字体：[Bravura](https://github.com/steinbergmedia/bravura)，SIL OFL 1.1。
 - 乐谱：《小星星》《欢乐颂》为本项目自行编写；《C 小调夜曲》Op.48 No.1 来自 [肖邦研究所初版乐谱库](https://github.com/pl-wnifc/humdrum-chopin-first-editions)
-  （© The Fryderyk Chopin Institute，CC BY 4.0，由 `tools/krn2mxl.py` 转换并修正，速度数值为近似值）；《G 大调小步舞曲》和 *The Entertainer* 取自 [musetrainer/library](https://github.com/musetrainer/library)，两份文件内都标明为公版。
+  （© The Fryderyk Chopin Institute，CC BY 4.0，在 [staveflow-scores](https://github.com/1pone/staveflow-scores/blob/main/scores/chopin/nocturnes/op-48-no-1.toml) 里转换并修正，每处改动都有记录，速度数值为近似值）；《G 大调小步舞曲》和 *The Entertainer* 取自 [musetrainer/library](https://github.com/musetrainer/library)，两份文件内都标明为公版。
 
 ## 许可证
 

@@ -225,7 +225,7 @@ The official library is the repository [staveflow-scores](https://github.com/1po
 - Music font: [Bravura](https://github.com/steinbergmedia/bravura), SIL OFL 1.1.
 - Scores:
   - *Twinkle, Twinkle, Little Star* and *Ode to Joy* were written for this project.
-  - *Nocturne in C minor, Op. 48 No. 1* comes from the [Chopin first editions library](https://github.com/pl-wnifc/humdrum-chopin-first-editions), © The Fryderyk Chopin Institute, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). It was converted and corrected with `tools/krn2mxl.py`; the tempo values are approximations.
+  - *Nocturne in C minor, Op. 48 No. 1* comes from the [Chopin first editions library](https://github.com/pl-wnifc/humdrum-chopin-first-editions), © The Fryderyk Chopin Institute, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Converted and corrected in [staveflow-scores](https://github.com/1pone/staveflow-scores/blob/main/scores/chopin/nocturnes/op-48-no-1.toml), which lists every change; the tempo values are approximations.
   - *Minuet in G major* and *The Entertainer* come from [musetrainer/library](https://github.com/musetrainer/library); both files are marked public domain.
 
 ## License
