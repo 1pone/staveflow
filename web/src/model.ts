@@ -131,6 +131,7 @@ export class Model {
   private download?: AbortController
   private officialList?: AbortController
   private officialPiece?: AbortController
+  private leaving = false
   private wakeLock?: Promise<WakeLockSentinel | undefined>
 
   constructor(readonly core: Core, wasm: ArrayBuffer) {
@@ -196,7 +197,12 @@ export class Model {
     this.midi.resume()
     this.startSound()
     // Leaving the full screen of the browser, with Escape for example, leaves that of the score
-    document.addEventListener('fullscreenchange', () => !document.fullscreenElement && this.closeReader())
+    document.addEventListener('fullscreenchange', () => {
+      if (!document.fullscreenElement) {
+        // The news of our own leaving comes late: the score may be open again by then
+        if (!this.leaving) this.closeReader()
+      } else if (!this.state.reading) this.leaveFullscreen()
+    })
     // Arranged in another tab
     addEventListener('storage', (e) => {
       if (e.key !== NOTES) return
@@ -771,8 +777,13 @@ export class Model {
     this.core.readClose()
     this.set({ reading: false })
     this.keepAwake(this.state.play.playing)
-    if (document.fullscreenElement) document.exitFullscreen().catch(() => {})
+    if (document.fullscreenElement) this.leaveFullscreen()
     this.changed()
+  }
+
+  private leaveFullscreen() {
+    this.leaving = true
+    document.exitFullscreen().catch(() => {}).finally(() => { this.leaving = false })
   }
 
   /** Breaks the piece into lines for a view of this size in pixels. Returns the pixels per staff space. */
