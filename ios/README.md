@@ -18,7 +18,7 @@ The app is not in the App Store. Get the file for your device from [Releases](ht
 
 If you are not sure which .deb you need, run `dpkg --print-architecture`: `iphoneos-arm64` is rootless, `iphoneos-arm64e` is roothide.
 
-So far the app has been tested in the iOS 17.5 simulator only, not on a real device.
+The automatic tests run in the iOS 17.5 simulator; on real devices the app has only been tried by hand.
 
 ## Use
 

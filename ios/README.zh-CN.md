@@ -18,7 +18,7 @@
 
 不确定用哪个 .deb，就运行 `dpkg --print-architecture`：`iphoneos-arm64` 是无根，`iphoneos-arm64e` 是隐根。
 
-目前只在 iOS 17.5 模拟器里测试过，还没有在真机上测试。
+自动测试在 iOS 17.5 模拟器里运行；真机上只做过手动试用。
 
 ## 使用
 
