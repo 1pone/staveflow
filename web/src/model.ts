@@ -201,6 +201,7 @@ export class Model {
       if (!document.fullscreenElement) {
         // The news of our own leaving comes late: the score may be open again by then
         if (!this.leaving) this.closeReader()
+        this.leaving = false
       } else if (!this.state.reading) this.leaveFullscreen()
     })
     // Arranged in another tab
@@ -783,7 +784,8 @@ export class Model {
 
   private leaveFullscreen() {
     this.leaving = true
-    document.exitFullscreen().catch(() => {}).finally(() => { this.leaving = false })
+    // Not when it is done: that can be before the event
+    document.exitFullscreen().catch(() => { this.leaving = false })
   }
 
   /** Breaks the piece into lines for a view of this size in pixels. Returns the pixels per staff space. */
