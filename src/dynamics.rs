@@ -1,6 +1,6 @@
 //! 力度：p、f、sf 这些字，渐强渐弱的楔形，cresc.、dim. 这些文字。这里管读取和演奏，画在 dynamics_draw。
 
-use crate::score::{Measure, TPQ};
+use crate::score::{Measure, Note, TPQ};
 use std::collections::HashMap;
 
 /// 一段连着写的字。
@@ -86,12 +86,12 @@ const FADE: [&str; 12] = [
 const SOFT: [&str; 4] = ["sotto voce", "mezza voce", "mezzo voce", "a mezza"];
 /// 写成文字的力度，长的在前。
 const SPELT: [(&str, f32); 6] = [
-    ("pianissimo", 55.0),
-    ("fortissimo", 110.0),
+    ("pianissimo", 58.0),
+    ("fortissimo", 103.0),
     ("mezzo piano", 74.0),
-    ("mezzo forte", 84.0),
-    ("piano", 64.0),
-    ("forte", 97.0),
+    ("mezzo forte", 82.0),
+    ("piano", 66.0),
+    ("forte", 92.0),
 ];
 /// 单独写没有意思，和上面的词或力度字母写在一起才收的。
 const WITH: [&str; 29] = [
@@ -292,19 +292,22 @@ impl Dynamics {
 /// 没写力度时的音量。
 pub const USUAL: u8 = 80;
 /// 渐强渐弱没写到哪一级时，变化这么多。
-const STEP: f32 = 12.0;
+const STEP: f32 = 10.0;
+/// 伴奏比旋律轻这么多。
+const UNDER: f32 = 6.0;
 
-/// 以 p 或 f 开头的力度对应的音量；sf 这类只强调一个音的是 0。
+/// 以 p 或 f 开头的力度对应的音量。合成器里差 10 个数大约是 5 分贝，pp 到 ff 正好 10 分贝；
+/// sf 这类只强调一个音的是 0。
 fn base(s: &str) -> Option<u8> {
     Some(match s {
-        "ppp" | "pppp" | "ppppp" => 46,
-        "pp" => 55,
-        "p" => 64,
+        "ppp" | "pppp" | "ppppp" => 50,
+        "pp" => 58,
+        "p" => 66,
         "mp" => 74,
-        "mf" => 84,
-        "f" => 97,
-        "ff" => 110,
-        "fff" | "ffff" | "fffff" => 122,
+        "mf" => 82,
+        "f" => 92,
+        "ff" => 103,
+        "fff" | "ffff" | "fffff" => 112,
         _ if s.contains('z')
             || s.contains('s')
             || s.starts_with("rf")
@@ -342,15 +345,15 @@ fn effect(runs: &[Run]) -> (Option<Act>, f32) {
         match base(s) {
             Some(0) => {
                 hit = match s.as_str() {
-                    "rf" | "rfz" => 14.0,
-                    _ if s.contains("ff") => 24.0,
-                    _ => 18.0,
+                    "rf" | "rfz" => 9.0,
+                    _ if s.contains("ff") => 16.0,
+                    _ => 12.0,
                 };
                 let after = s.trim_start_matches(|c| c != 'p');
                 if let Some(v) = base(after).filter(|v| *v > 0) {
                     // fp：这个音是 f，后面是 p
                     act = Some(Act::Set(f32::from(v)));
-                    hit = 33.0;
+                    hit = 22.0;
                 }
             }
             Some(v) => act = Some(Act::Set(f32::from(v))),
@@ -367,7 +370,7 @@ fn effect(runs: &[Run]) -> (Option<Act>, f32) {
             _ => text.contains("piano"),
         };
         if act.is_some() || has(&text, &["forte", "piano"]) {
-            act = Some(Act::Shift(if soft == more { -10.0 } else { 10.0 }));
+            act = Some(Act::Shift(if soft == more { -8.0 } else { 8.0 }));
         }
     }
     if has(&text, &FADE) {
@@ -377,7 +380,7 @@ fn effect(runs: &[Run]) -> (Option<Act>, f32) {
     } else if soft(&text) {
         act = act.or(Some(Act::Set(62.0)));
     } else if text.contains("forza") {
-        act = act.or(Some(Act::Shift(10.0)));
+        act = act.or(Some(Act::Shift(8.0)));
     } else if !has(&text, &["non ", "ma "])
         && let Some(s) = SPELT.iter().find(|s| text.contains(s.0))
     {
@@ -389,13 +392,58 @@ fn effect(runs: &[Run]) -> (Option<Act>, f32) {
 /// 每只手在每个时刻的音量。
 pub(crate) struct Curve {
     /// (起点, 音量, 终点, 音量)，终点之后保持
-    legs: [Vec<(i64, f32, i64, f32)>; 2],
+    legs: [Vec<Leg>; 2],
     /// 只在这一刻加强的
     hits: [HashMap<i64, f32>; 2],
+    /// 每小节两只手各让多少
+    under: Vec<[f32; 2]>,
+    starts: Vec<i64>,
+    /// 有音开始的时刻
+    onsets: Vec<i64>,
+}
+
+/// 哪只手是伴奏、每小节要轻多少。一般是左手；右手弹和弦、左手是疏一些的单音时反过来；两边一样疏密的单音是对位，不分主次。
+fn balance(notes: &[Note], measures: &[Measure]) -> Vec<[f32; 2]> {
+    // 每小节每只手：几个起音，几个音
+    let mut count = vec![[(0u32, 0u32); 2]; measures.len()];
+    let mut last = [i64::MIN; 2];
+    for n in notes.iter().filter(|n| n.grace == 0 && !n.tie_stop) {
+        let m = measures.partition_point(|m| m.start <= n.start).max(1) - 1;
+        let h = usize::from(n.staff & 1);
+        let Some(c) = count.get_mut(m).map(|c| &mut c[h]) else {
+            continue;
+        };
+        c.0 += u32::from(last[h] != n.start);
+        c.1 += 1;
+        last[h] = n.start;
+    }
+    let raw: Vec<[f32; 2]> = count
+        .iter()
+        .map(|&[(r, rn), (l, ln)]| {
+            let (r, l) = (r as f32, l as f32);
+            let (thick_r, thick_l) = (rn as f32 / r.max(1.0), ln as f32 / l.max(1.0));
+            if r == 0.0 || l == 0.0 {
+                [0.0; 2]
+            } else if thick_r >= 1.8 && thick_l <= 1.3 && l >= 2.0 && l <= r * 0.7 {
+                [UNDER, 0.0]
+            } else if thick_r <= 1.2 && thick_l <= 1.2 && (0.67..1.5).contains(&(l / r)) {
+                [0.0; 2]
+            } else {
+                [0.0, UNDER]
+            }
+        })
+        .collect();
+    // 和前后两小节平均，主次不会一小节一变
+    (0..raw.len())
+        .map(|i| {
+            let near = &raw[i.saturating_sub(2)..raw.len().min(i + 3)];
+            [0, 1].map(|h| near.iter().map(|x| x[h]).sum::<f32>() / near.len() as f32)
+        })
+        .collect()
 }
 
 impl Curve {
-    pub fn new(d: &Dynamics, measures: &[Measure]) -> Curve {
+    pub fn new(d: &Dynamics, measures: &[Measure], notes: &[Note]) -> Curve {
         let marks: Vec<(i64, i64, u8)> = (d.texts.iter().map(|t| (t.at, t.at, t.staff)))
             .chain(d.spans.iter().map(|s| (s.from, s.to, s.staff)))
             .collect();
@@ -455,52 +503,126 @@ impl Curve {
                 acts[h].push((s.from, 2 + u8::from(on != [true; 2]), a));
             }
         }
+        let sub = |r: &Run| matches!(r, Run::Words(w) if split(w).iter().any(|w| ["sub", "subito"].contains(&&w[..])));
+        let sudden: Vec<i64> = (d.texts.iter())
+            .filter(|t| matches!(&t.kind, Kind::Text(r) if r.iter().any(sub)))
+            .map(|t| t.at)
+            .collect();
+        let mut onsets: Vec<i64> = (notes.iter().filter(|n| !n.tie_stop))
+            .map(|n| n.start)
+            .collect();
+        onsets.sort_unstable();
+        onsets.dedup();
         let legs = acts.map(|mut list| {
             list.sort_by_key(|a| (a.0, a.1));
-            legs(&list, bar)
+            legs(&list, &onsets, &sudden, bar)
         });
-        Curve { legs, hits }
+        Curve {
+            legs,
+            hits,
+            under: balance(notes, measures),
+            starts: measures.iter().map(|m| m.start).collect(),
+            onsets,
+        }
     }
 
-    fn level(legs: &[(i64, f32, i64, f32)], t: i64) -> f32 {
+    fn level(legs: &[Leg], onsets: &[i64], t: i64) -> f32 {
         let i = legs.partition_point(|l| l.0 <= t);
         let Some(&(a, u, b, v)) = i.checked_sub(1).map(|i| &legs[i]) else {
             return f32::from(USUAL);
         };
         if t >= b {
-            v
-        } else {
-            u + (v - u) * (t - a) as f32 / (b - a) as f32
+            return v;
         }
+        // 一半按时间、一半按弹了几下来分：长音按着不动时听不出渐强，只按时间的话后面会跳一大截
+        let nth = |t: i64| {
+            let i = onsets.partition_point(|o| *o <= t);
+            let k = i.saturating_sub(1);
+            let (true, Some(&next)) = (i > 0, onsets.get(i)) else {
+                return k as f32;
+            };
+            k as f32 + (t - onsets[k]) as f32 / (next - onsets[k]) as f32
+        };
+        let time = (t - a) as f32 / (b - a) as f32;
+        let (from, to) = (nth(a), nth(b));
+        let count = if to > from {
+            (nth(t) - from) / (to - from)
+        } else {
+            time
+        };
+        u + (v - u) * (time + count) / 2.0
     }
 
     /// 这一刻的音量，不含 sf。
     pub fn at(&self, hand: u8, t: i64) -> f32 {
-        Curve::level(&self.legs[usize::from(hand & 1)], t)
+        let h = usize::from(hand & 1);
+        let both = [0, 1].map(|h| Curve::level(&self.legs[h], &self.onsets, t));
+        // 两只手各写各的力度时照写的弹
+        let under = if (both[0] - both[1]).abs() < 3.0 {
+            let m = self.starts.partition_point(|s| *s <= t).max(1) - 1;
+            self.under.get(m).map_or(0.0, |u| u[h])
+        } else {
+            0.0
+        };
+        both[h] - under
     }
 
     /// 在这一刻起音的音有多响。
     pub fn note(&self, hand: u8, t: i64) -> u8 {
         let hit = self.hits[usize::from(hand & 1)].get(&t);
-        (self.at(hand, t) + hit.unwrap_or(&0.0))
-            .round()
-            .clamp(30.0, 127.0) as u8
+        top(self.at(hand, t) + hit.unwrap_or(&0.0))
     }
 }
 
-fn legs(list: &[(i64, u8, Act)], bar: impl Fn(i64) -> i64) -> Vec<(i64, f32, i64, f32)> {
-    let mut out: Vec<(i64, f32, i64, f32)> = vec![];
+/// 很响的时候再加重也只多一点，不顶到头。
+pub(crate) fn top(v: f32) -> u8 {
+    let v = if v > 106.0 {
+        106.0 + (v - 106.0) * 0.4
+    } else {
+        v
+    };
+    v.round().clamp(30.0, 118.0) as u8
+}
+
+/// 没写渐强渐弱、力度却换了档的，提前一两拍靠过去一些，不在一个音上突然变。
+/// 相差很多的（ff 接 pp）是有意的对比，照旧突变。
+fn approach(out: &[Leg], t: i64, now: f32, v: f32) -> Option<Leg> {
+    let (by, size) = (v - now, (v - now).abs());
+    let (part, span) = match size {
+        ..6.0 | 35.0.. => return None,
+        ..20.0 if by > 0.0 => (0.5, 2 * TPQ),
+        ..20.0 => (0.5, TPQ),
+        _ => (0.3, TPQ),
+    };
+    let from = (t - span).max(out.last().map_or(0, |l| l.2.max(l.0)));
+    (t - from >= TPQ / 2).then_some((from, now, t, now + by * part))
+}
+
+/// 起点、音量、终点、音量。
+type Leg = (i64, f32, i64, f32);
+
+/// sudden：写着 subito 的时刻。
+fn legs(
+    list: &[(i64, u8, Act)],
+    onsets: &[i64],
+    sudden: &[i64],
+    bar: impl Fn(i64) -> i64,
+) -> Vec<Leg> {
+    let mut out: Vec<Leg> = vec![];
     // 最近一次写明的音量：没写到哪一级的渐强渐弱不离它太远
     let mut written = f32::from(USUAL);
     for (i, &(t, _, act)) in list.iter().enumerate() {
-        let now = Curve::level(&out, t);
+        let now = Curve::level(&out, onsets, t);
         match act {
             Act::Set(v) => {
+                if !sudden.contains(&t) {
+                    out.extend(approach(&out, t, now, v));
+                }
                 out.push((t, v, t, v));
                 written = v;
             }
             Act::Shift(by) => {
-                let v = (now + by).clamp(46.0, 122.0);
+                let v = (now + by).clamp(50.0, 112.0);
                 out.push((t, v, t, v));
                 written = v;
             }
@@ -527,7 +649,7 @@ fn legs(list: &[(i64, u8, Act)], bar: impl Fn(i64) -> i64) -> Vec<(i64, f32, i64
                         let v = now + if up { STEP } else { -STEP };
                         (
                             e,
-                            v.clamp(written - 18.0, written + 18.0).clamp(42.0, 124.0),
+                            v.clamp(written - 15.0, written + 15.0).clamp(47.0, 114.0),
                         )
                     }
                 };
@@ -627,20 +749,20 @@ mod tests {
     #[test]
     fn what_the_signs_mean() {
         let e = |r: &[Run]| effect(r);
-        assert_eq!(e(&[sign("pp")]), (Some(Act::Set(55.0)), 0.0));
-        assert_eq!(e(&[sign("sf")]), (None, 18.0));
-        assert_eq!(e(&[sign("fp")]), (Some(Act::Set(64.0)), 33.0));
-        assert_eq!(e(&[sign("sfpp")]).0, Some(Act::Set(55.0)));
-        assert_eq!(e(&[text("più"), sign("f")]).0, Some(Act::Shift(10.0)));
-        assert_eq!(e(&[text("più"), sign("p")]).0, Some(Act::Shift(-10.0)));
-        assert_eq!(e(&[text("meno"), sign("f")]).0, Some(Act::Shift(-10.0)));
+        assert_eq!(e(&[sign("pp")]), (Some(Act::Set(58.0)), 0.0));
+        assert_eq!(e(&[sign("sf")]), (None, 12.0));
+        assert_eq!(e(&[sign("fp")]), (Some(Act::Set(66.0)), 22.0));
+        assert_eq!(e(&[sign("sfpp")]).0, Some(Act::Set(58.0)));
+        assert_eq!(e(&[text("più"), sign("f")]).0, Some(Act::Shift(8.0)));
+        assert_eq!(e(&[text("più"), sign("p")]).0, Some(Act::Shift(-8.0)));
+        assert_eq!(e(&[text("meno"), sign("f")]).0, Some(Act::Shift(-8.0)));
         assert_eq!(e(&[text("decresc.")]).0, Some(Act::Grow(false, None)));
         assert_eq!(e(&[text("sempre cresc.")]).0, Some(Act::Grow(true, None)));
         assert_eq!(e(&[text("decres.")]).0, Some(Act::Grow(false, None)));
         assert_eq!(e(&[text("m. v.")]).0, Some(Act::Set(62.0)));
-        assert_eq!(e(&[text("sempre piano")]).0, Some(Act::Set(64.0)));
-        assert_eq!(e(&[text("sempre pianissimo")]).0, Some(Act::Set(55.0)));
-        assert_eq!(e(&[text("più forte")]).0, Some(Act::Shift(10.0)));
+        assert_eq!(e(&[text("sempre piano")]).0, Some(Act::Set(66.0)));
+        assert_eq!(e(&[text("sempre pianissimo")]).0, Some(Act::Set(58.0)));
+        assert_eq!(e(&[text("più forte")]).0, Some(Act::Shift(8.0)));
         assert_eq!(e(&[text("sempre")]).0, None);
         assert!(is_sign("ffz") && is_sign("sffz") && !is_sign("mm") && !is_sign("rs"));
     }

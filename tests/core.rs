@@ -436,7 +436,7 @@ fn dynamics_apply_by_time_not_file_order() {
     assert!(
         s.play
             .iter()
-            .all(|p| p.vel == if p.start == 0 { 55 } else { 110 }),
+            .all(|p| p.vel == if p.start == 0 { 58 } else { 103 }),
         "{:?}",
         s.play
     );

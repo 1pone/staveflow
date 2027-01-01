@@ -1,6 +1,6 @@
 //! 写在音符上的记号：连线、指法、装饰音、琶音、奏法。这里管读取和演奏，画法在 marks_draw.rs。
 
-use crate::dynamics::Curve;
+use crate::dynamics::{Curve, top};
 use crate::score::*;
 use roxmltree::Node;
 use std::collections::HashMap;
@@ -431,7 +431,10 @@ pub(crate) fn perform(sc: &Score, notes: Vec<Voiced>, curve: Option<&Curve>) -> 
             a if a & ACCENT > 0 => 12,
             _ => 0,
         };
-        p.vel = (p.vel + boost).min(127);
+        p.vel = match curve {
+            Some(_) if boost > 0 => top(f32::from(p.vel) + f32::from(boost)),
+            _ => (p.vel + boost).min(127),
+        };
         if delay > 0.0 {
             p.start = later(p.start, delay);
         }
