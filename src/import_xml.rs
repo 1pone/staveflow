@@ -1,5 +1,6 @@
 //! MusicXML（.musicxml / .xml / .mxl）导入。
 
+use crate::dynamics::{self, Item, Kind, Run, Sweep};
 use crate::lang::tr;
 use crate::marks::{self, At, End};
 use crate::score::*;
@@ -180,8 +181,11 @@ fn parse_part(
     let (mut key, mut time) = (0i32, (4u32, 4u32));
     let mut clefs = [Clef::G, Clef::F];
     let mut tempo = 100.0f64;
-    // 力度按时间生效：谱面文件里各声部前后穿插，不能按出现顺序套用
-    let mut dyns: Vec<(i64, u8)> = vec![];
+    // 这个乐器只占一行谱表
+    let alone = !(part.descendants())
+        .any(|n| n.has_tag_name("staves") && n.text().is_some_and(|t| t.trim() != "1"));
+    // 每个小节里，这个乐器的力度从第几项开始
+    let mut loud_from = vec![];
     let mut endings: Vec<u32> = vec![];
     let mut shifts: Vec<Shift> = vec![];
     let mut abs = 0i64;
@@ -200,6 +204,7 @@ fn parse_part(
         let (mut cur, mut max, mut last_start) = (0i64, 0i64, 0i64);
         let mut out = std::mem::take(&mut raw[mi]);
         out.number = m.attribute("number").unwrap_or("").to_string();
+        loud_from.push(out.loud.len());
         out.tempo = if pi == 0 { tempo } else { out.tempo };
         let mut pending_grace: Vec<usize> = vec![];
         let mut stop_ending = false;
@@ -286,7 +291,17 @@ fn parse_part(
                         }
                     }
                 }
-                "sound" => sound(e, cur, abs, &mut out, &mut tempo, &mut dyns),
+                "sound" => {
+                    if let Some(v) = sound(e, cur, &mut out, &mut tempo) {
+                        out.loud.push(Item {
+                            at: cur,
+                            staff: base,
+                            above: base == 1,
+                            alone,
+                            kind: Kind::Sound(v),
+                        });
+                    }
+                }
                 "direction" => {
                     let st = (num::<u8>(e, "staff").unwrap_or(1).max(1) - 1 + base).min(1);
                     let mut metro = None;
@@ -298,25 +313,6 @@ fn parse_part(
                     {
                         match d.tag_name().name() {
                             "metronome" => metro = metronome(d),
-                            "dynamics" => {
-                                if let Some(x) = d.children().find(|n| n.is_element()) {
-                                    let v = match x.tag_name().name() {
-                                        "pppp" | "ppp" => 46,
-                                        "pp" => 55,
-                                        "p" => 64,
-                                        "mp" => 74,
-                                        "mf" => 84,
-                                        "f" => 97,
-                                        "ff" => 110,
-                                        "fff" | "ffff" => 122,
-                                        // sf、fz 只强调一个音，不改变后面的力度
-                                        _ => 0,
-                                    };
-                                    if v > 0 {
-                                        dyns.push((abs + cur, v));
-                                    }
-                                }
-                            }
                             "pedal" => match d.attribute("type") {
                                 Some("start") => out.pedals.push((cur, true)),
                                 Some("stop") => out.pedals.push((cur, false)),
@@ -363,13 +359,28 @@ fn parse_part(
                         }
                     }
                     let before = out.tempos.len();
+                    let mut level = None;
                     if let Some(s) = child(e, "sound") {
-                        sound(s, cur, abs, &mut out, &mut tempo, &mut dyns);
+                        level = sound(s, cur, &mut out, &mut tempo);
                     }
                     if let (Some(b), true) = (metro, out.tempos.len() == before) {
                         tempo = b;
                         out.tempos.push((cur, b));
                     }
+                    let mut kinds = loudness(e);
+                    // 谱面上写了力度字母，就不用数据里的数
+                    let signs = |k: &Kind| matches!(k, Kind::Text(r) if r.iter().any(|r| matches!(r, Run::Sign(_))));
+                    if let Some(v) = level.filter(|_| !kinds.iter().any(signs)) {
+                        kinds.push(Kind::Sound(v));
+                    }
+                    let above = e.attribute("placement") == Some("above");
+                    out.loud.extend(kinds.into_iter().map(|kind| Item {
+                        at: cur,
+                        staff: st,
+                        above,
+                        alone,
+                        kind,
+                    }));
                 }
                 "note" => {
                     if child(e, "cue").is_some() {
@@ -534,18 +545,11 @@ fn parse_part(
             }
         }
     }
-    dyns.sort_by_key(|d| d.0);
-    for (mi, &s0) in starts.iter().enumerate() {
-        for n in raw[mi]
-            .notes
-            .iter_mut()
-            .filter(|n| n.voice / 16 == pi as u16)
-        {
-            if let Some(d) = dyns[..dyns.partition_point(|d| d.0 <= s0 + n.start)].last() {
-                n.vel = d.1;
-            }
-        }
+    let mut loud: Vec<(i64, &mut Item)> = vec![];
+    for ((r, &from), &s0) in raw.iter_mut().zip(&loud_from).zip(&starts) {
+        loud.extend(r.loud[from..].iter_mut().map(|i| (s0 + i.at, i)));
     }
+    dynamics::pair(&mut loud, pi as u32);
     // 八度记号：谱面位置移动，实际音高不变
     for (mi, &s0) in starts.iter().enumerate() {
         for n in raw[mi]
@@ -565,14 +569,8 @@ fn parse_part(
     Ok(())
 }
 
-fn sound(
-    e: Node,
-    cur: i64,
-    abs: i64,
-    out: &mut RawMeasure,
-    tempo: &mut f64,
-    dyns: &mut Vec<(i64, u8)>,
-) {
+/// 返回写在数据里的力度。
+fn sound(e: Node, cur: i64, out: &mut RawMeasure, tempo: &mut f64) -> Option<u8> {
     if let Some(t) = e
         .attribute("tempo")
         .and_then(|t| t.parse::<f64>().ok())
@@ -581,10 +579,6 @@ fn sound(
         *tempo = t;
         out.tempos.push((cur, t));
     }
-    if let Some(d) = e.attribute("dynamics").and_then(|t| t.parse::<f64>().ok()) {
-        // 谱面力度换算后压缩范围，避免 pp 在普通音箱上听不见
-        dyns.push((abs + cur, (40.0 + d * 0.5).round().clamp(40.0, 124.0) as u8));
-    }
     let has = |k: &str| e.attribute(k).is_some_and(|v| v != "no");
     out.da_capo |= has("dacapo");
     out.dal_segno |= has("dalsegno");
@@ -592,6 +586,64 @@ fn sound(
     out.to_coda |= has("tocoda");
     out.segno |= has("segno");
     out.coda |= has("coda");
+    // 换算后压缩范围，避免 pp 在普通音箱上听不见
+    let d = e.attribute("dynamics")?.parse::<f64>().ok()?;
+    Some((40.0 + d * 0.5).round().clamp(40.0, 124.0) as u8)
+}
+
+/// 一个 <direction> 里的力度字母、强弱文字、楔形。
+fn loudness(e: Node) -> Vec<Kind> {
+    let parts: Vec<Node> = e
+        .children()
+        .filter(|n| n.has_tag_name("direction-type"))
+        .flat_map(|n| n.children())
+        .filter(|n| n.is_element())
+        .collect();
+    let beside = parts.iter().any(|n| n.has_tag_name("dynamics"));
+    let (mut runs, mut out) = (vec![], vec![]);
+    for d in &parts {
+        match d.tag_name().name() {
+            "dynamics" => {
+                for x in d.children().filter(|n| n.is_element()) {
+                    match x.tag_name().name() {
+                        "other-dynamics" => {
+                            let t = x.text().unwrap_or("").trim();
+                            if dynamics::is_sign(t) {
+                                runs.push(Run::Sign(t.into()));
+                            } else {
+                                runs.extend(dynamics::words(t, true).unwrap_or_default());
+                            }
+                        }
+                        "n" => {}
+                        t => runs.push(Run::Sign(t.into())),
+                    }
+                }
+            }
+            "words" => {
+                let t = d.text().unwrap_or("");
+                runs.extend(dynamics::words(t, beside).unwrap_or_default());
+            }
+            _ => {}
+        }
+    }
+    // 虚线跟着文字；速度文字后面的虚线不归这里管
+    let about = !runs.is_empty();
+    if about {
+        out.push(Kind::Text(runs));
+    }
+    for d in &parts {
+        let n = d.attribute("number").and_then(|n| n.parse().ok());
+        let n: u32 = n.unwrap_or(1).min(99);
+        match (d.tag_name().name(), d.attribute("type")) {
+            ("wedge", Some("crescendo")) => out.push(Kind::Open(n, Sweep::Cresc)),
+            ("wedge", Some("diminuendo")) => out.push(Kind::Open(n, Sweep::Dim)),
+            ("wedge", Some("stop")) => out.push(Kind::Close(n)),
+            ("dashes", Some("start")) if about => out.push(Kind::Open(100 + n, Sweep::Dashes)),
+            ("dashes", Some("stop")) => out.push(Kind::Close(100 + n)),
+            _ => {}
+        }
+    }
+    out
 }
 
 fn metronome(d: Node) -> Option<f64> {

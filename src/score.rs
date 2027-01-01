@@ -1,5 +1,6 @@
 //! 乐谱数据模型，以及从「原始小节」展开反复记号、生成演奏事件的逻辑。
 
+use crate::dynamics::{Curve, Dynamics, Item};
 use crate::marks::{self, Marks, Slur, Voiced};
 use std::collections::HashMap;
 
@@ -109,6 +110,7 @@ pub struct Score {
     pub clef_changes: Vec<(i64, u8, Clef)>,
     pub tempos: Vec<(i64, f64)>,
     pub pedals: Vec<(i64, bool)>,
+    pub dynamics: Dynamics,
     pub slurs: Vec<Slur>,
     /// 颤音后面的波浪线
     pub waves: Vec<Slur>,
@@ -129,6 +131,7 @@ pub struct RawMeasure {
     pub clef_changes: Vec<(i64, u8, Clef)>,
     pub tempos: Vec<(i64, f64)>,
     pub pedals: Vec<(i64, bool)>,
+    pub loud: Vec<Item>,
     pub repeat_forward: bool,
     /// 反向反复记号及总演奏次数。
     pub repeat_backward: Option<u32>,
@@ -155,6 +158,7 @@ impl Default for RawMeasure {
             clef_changes: vec![],
             tempos: vec![],
             pedals: vec![],
+            loud: vec![],
             repeat_forward: false,
             repeat_backward: None,
             endings: vec![],
@@ -261,7 +265,14 @@ impl Score {
         };
         let mut t = 0i64;
         let mut tempo = 0.0;
+        let mut loud = vec![];
+        // 演奏跳到别处的时刻
+        let (mut cuts, mut next) = (vec![], 0);
         for i in playback_order(raw) {
+            if i != next {
+                cuts.push(t);
+            }
+            next = i + 1;
             let r = &raw[i];
             if r.len <= 0 {
                 continue;
@@ -293,6 +304,10 @@ impl Score {
             s.clef_changes
                 .extend(r.clef_changes.iter().map(|&(o, st, c)| (t + o, st, c)));
             s.pedals.extend(r.pedals.iter().map(|&(o, d)| (t + o, d)));
+            loud.extend(r.loud.iter().cloned().map(|mut i| {
+                i.at += t;
+                i
+            }));
             t += r.len;
         }
         s.tempos.sort_by_key(|x| x.0);
@@ -311,6 +326,7 @@ impl Score {
         });
         s.slurs = marks::join(&s.notes, |m| &m.slurs);
         s.waves = marks::join(&s.notes, |m| &m.waves);
+        s.dynamics = Dynamics::new(loud, &cuts);
         s.compute_accidentals();
         s.build_play();
         s
@@ -353,6 +369,17 @@ impl Score {
     }
 
     fn build_play(&mut self) {
+        // MIDI 里每个音自带力度，不去改
+        let curve = (!self.dynamics.is_empty()).then(|| Curve::new(&self.dynamics, &self.measures));
+        if let Some(c) = &curve {
+            for n in &mut self.notes {
+                n.vel = if n.grace > 0 {
+                    c.at(n.staff, n.start).round() as u8
+                } else {
+                    c.note(n.staff, n.start)
+                };
+            }
+        }
         let mut open: HashMap<(u8, u8), usize> = HashMap::new();
         let mut play: Vec<Voiced> = vec![];
         for (note, n) in self.notes.iter().enumerate() {
@@ -407,7 +434,7 @@ impl Score {
                 open.insert(key, play.len() - 1);
             }
         }
-        let mut play = marks::perform(self, play);
+        let mut play = marks::perform(self, play, curve.as_ref());
         play.sort_by_key(|p| (p.start, p.midi));
         self.play = play;
     }

@@ -17,6 +17,7 @@ fill() { # destination folder, codesign arguments
   cp -R "$app" "$to"
   cp ../LICENSE "$to/LICENSE.txt"
   cp ../assets/font/OFL.txt "$to/Bravura-OFL.txt"
+  cp ../assets/font/Edwin-OFL.txt "$to/Edwin-OFL.txt"
   xattr -cr "$to"
   chmod 755 "$to/Staveflow"
   strip -Sx "$to/Staveflow" # debug information, which also names folders of this Mac

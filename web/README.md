@@ -98,7 +98,7 @@ Parsing, engraving, sequencing, synthesis and the playback state are the Rust co
 |---|---|
 | `core/src/lib.rs` | What the browser needs on top of the C interface of the iOS app: files from memory, flat arrays |
 | `core/src/packet.rs` | Commands as bytes, from the page to the audio engine |
-| `core/build.rs` | Takes the outlines of the glyphs in use from Bravura, so that the font itself is not downloaded |
+| `core/build.rs` | Takes the outlines of the glyphs in use from Bravura and Edwin, so that the fonts themselves are not downloaded |
 | `scripts/core.mjs` | Compiles the engine, drops what TypeScript does not call, optimises |
 | `src/engine/worklet.js` | The audio engine in its own WebAssembly instance; its callback is the clock |
 | `src/engine/audio.ts` | AudioContext, soundfont, and the relation between the audio clock and the screen |

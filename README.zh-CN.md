@@ -182,7 +182,8 @@ echo "$TERM_PROGRAM $TERM_PROGRAM_VERSION | tmux=$TMUX | ssh=$SSH_CONNECTION"
 
 - MIDI 文件只有演奏数据，五线谱是推算出来的：每只手写成一个声部，单轨文件按音区猜左右手。想要准确的谱面，请用 MusicXML。
 - MusicXML 里的连线、指法、装饰音、琶音、断奏和重音、延长号都会画出来。颤音、波音、回音、琶音、断奏、重音还会体现在声音里：巴赫、亨德尔、斯卡拉蒂、库普兰、拉莫、普赛尔、海顿、莫扎特的颤音从上方音开始，其余从写出的音开始。延长号只画，不停顿。
-- 不画力度、渐强渐弱、踏板记号和 *rit.* 一类文字；力度、踏板会体现在声音里。
+- MusicXML 里的力度、渐强渐弱的楔形，以及 *cresc.*、*dim.* 一类文字都会画出来，音量跟着它们变化。没写明渐强渐弱到哪一级时，大约变化一级。
+- 不画踏板记号和 *rit.*、*dolce* 一类文字；踏板会体现在声音里。
 - 自由演奏的谱面只按时间摆放音符，不推断节奏时值。
 
 ## 开发
@@ -223,7 +224,7 @@ iOS 版在 [`ios/`](ios/README.zh-CN.md#构建)，网页版在 [`web/`](web/READ
 - 音色：FreePats [Upright Piano KW](https://freepats.zenvoid.org/Piano/acoustic-grand-piano.html)，CC0。
 - 雅马哈 C5（下载）：Alexander Holm 录制的 [Salamander Grand Piano](https://freepats.zenvoid.org/Piano/acoustic-grand-piano.html)，[CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)。用 `tools/make-sounds.py` 做了修改：16 档力度取 5 档，采样缩短并加循环，各档响度对齐。
 - 施坦威 B（下载）：Versilian Studios 的 [Versilian Community Sample Library](https://github.com/sgossner/VCSL) 中的 *Grand Piano, Steinway B*，[CC0 1.0](https://github.com/sgossner/VCSL/blob/master/LICENSE)。用同一个脚本做了修改：采样缩短并加循环，去掉低频噪声，各键、各档响度对齐。
-- 乐谱字体：[Bravura](https://github.com/steinbergmedia/bravura)，SIL OFL 1.1。
+- 乐谱字体：[Bravura](https://github.com/steinbergmedia/bravura)，SIL OFL 1.1。谱面上的文字：[Edwin](https://github.com/MuseScoreFonts/Edwin)，SIL OFL 1.1。
 - 乐谱：《小星星》《欢乐颂》为本项目自行编写；《C 小调夜曲》Op.48 No.1 来自 [肖邦研究所初版乐谱库](https://github.com/pl-wnifc/humdrum-chopin-first-editions)
   （© The Fryderyk Chopin Institute，CC BY 4.0，在 [staveflow-scores](https://github.com/1pone/staveflow-scores/blob/main/scores/chopin/nocturnes/op-48-no-1.toml) 里转换并修正，每处改动都有记录，速度数值为近似值）；《G 大调小步舞曲》和 *The Entertainer* 取自 [musetrainer/library](https://github.com/musetrainer/library)，两份文件内都标明为公版。
 

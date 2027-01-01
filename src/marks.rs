@@ -1,5 +1,6 @@
 //! 写在音符上的记号：连线、指法、装饰音、琶音、奏法。这里管读取和演奏，画法在 marks_draw.rs。
 
+use crate::dynamics::Curve;
 use crate::score::*;
 use roxmltree::Node;
 use std::collections::HashMap;
@@ -328,7 +329,7 @@ fn figure(kind: Ornament, early: bool, secs: f64, main: u8, up: u8, low: u8) -> 
 }
 
 /// 按谱面上的记号改写演奏：琶音错开，断奏缩短，重音加强，装饰音展开。
-pub(crate) fn perform(sc: &Score, notes: Vec<Voiced>) -> Vec<PlayNote> {
+pub(crate) fn perform(sc: &Score, notes: Vec<Voiced>, curve: Option<&Curve>) -> Vec<PlayNote> {
     if sc.notes.iter().all(|n| n.marks.is_none()) {
         return notes.into_iter().map(|v| v.play).collect();
     }
@@ -457,9 +458,14 @@ pub(crate) fn perform(sc: &Score, notes: Vec<Voiced>) -> Vec<PlayNote> {
             .map_or(p.end, |g| (*g).max((p.start + p.end) / 2));
         let (up, low) = (neighbour(sc, v.note, true), neighbour(sc, v.note, false));
         let seq = figure(kind, early, length(p.start, end), p.midi, up, low);
+        // 长颤音跟着渐强渐弱走
+        let level = |t: i64| curve.map_or(0.0, |c| c.at(n.staff, t));
         for (i, &(midi, at)) in seq.iter().enumerate() {
+            let start = later(p.start, at);
+            let vel = f32::from(p.vel) + level(start) - level(p.start);
             out.push(PlayNote {
-                start: later(p.start, at),
+                start,
+                vel: vel.round().clamp(30.0, 127.0) as u8,
                 end: seq.get(i + 1).map_or(end, |q| later(p.start, q.1)),
                 midi,
                 ..p

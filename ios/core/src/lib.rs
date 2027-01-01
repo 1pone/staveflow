@@ -383,6 +383,14 @@ pub unsafe extern "C" fn sf_font_data(length: *mut usize) -> *const u8 {
     FONT.as_ptr()
 }
 
+#[cfg(feature = "native")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sf_text_font_data(length: *mut usize) -> *const u8 {
+    static FONT: &[u8] = include_bytes!("../../../assets/font/Edwin-Italic.otf");
+    unsafe { put(length, FONT.len()) };
+    FONT.as_ptr()
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sf_key_span(
     midi: u8,

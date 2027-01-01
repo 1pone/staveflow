@@ -3,6 +3,8 @@ pub mod app;
 pub mod audio;
 #[cfg(feature = "terminal")]
 pub mod bench;
+pub mod dynamics;
+mod dynamics_draw;
 pub mod engrave;
 #[cfg(feature = "terminal")]
 mod fetch;

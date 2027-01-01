@@ -4,6 +4,7 @@
 //! 连线两端的音，指法和装饰音放在连线外面。
 //! 每放一个，轮廓就往外推一点，后面的自然不会压到前面的。
 
+use crate::dynamics_draw;
 use crate::engrave::{Chord, Engraving, Ottava, Prim, Shape2, Spot};
 use crate::marks::*;
 use crate::score::Score;
@@ -36,16 +37,16 @@ pub(crate) fn arpeggio_room(sc: &Score) -> Vec<f32> {
 }
 
 #[derive(Clone, Copy)]
-struct Area {
-    x0: f32,
-    x1: f32,
-    top: f32,
-    bottom: f32,
-    kind: Kind,
+pub(crate) struct Area {
+    pub x0: f32,
+    pub x1: f32,
+    pub top: f32,
+    pub bottom: f32,
+    pub kind: Kind,
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Kind {
+pub(crate) enum Kind {
     Note,
     Mark,
     /// 横幅里的小节号：字形要躲开，连线可以从上面过
@@ -53,7 +54,7 @@ enum Kind {
 }
 
 /// 每行每个谱表已经占住的地方，按横向每 CELL 间一格存放：`[行 × 2 + 谱表][格]`。
-struct Skyline(Vec<Vec<Vec<Area>>>);
+pub(crate) struct Skyline(Vec<Vec<Vec<Area>>>);
 
 impl Skyline {
     const CELL: f32 = 4.0;
@@ -116,7 +117,7 @@ impl Skyline {
         sky
     }
 
-    fn add(&mut self, (row, staff): (usize, u8), a: Area) {
+    pub fn add(&mut self, (row, staff): (usize, u8), a: Area) {
         let (i, cells) = (row * 2 + usize::from(staff), Skyline::cells(a.x0, a.x1));
         if self.0.len() <= i {
             self.0.resize_with(i + 1, Vec::new);
@@ -130,7 +131,12 @@ impl Skyline {
         }
     }
 
-    fn within(&self, (row, staff): (usize, u8), x0: f32, x1: f32) -> impl Iterator<Item = &Area> {
+    pub fn within(
+        &self,
+        (row, staff): (usize, u8),
+        x0: f32,
+        x1: f32,
+    ) -> impl Iterator<Item = &Area> {
         let line = self.0.get(row * 2 + usize::from(staff));
         let line = line.map_or(&[][..], |l| l);
         let cells = Skyline::cells(x0, x1);
@@ -142,7 +148,7 @@ impl Skyline {
     }
 
     /// 这一段最外面的 y，小节号不算；什么都没有时是 None。
-    fn edge(&self, at: (usize, u8), x0: f32, x1: f32, above: bool) -> Option<f32> {
+    pub fn edge(&self, at: (usize, u8), x0: f32, x1: f32, above: bool) -> Option<f32> {
         let d = if above { -1.0 } else { 1.0 };
         self.within(at, x0, x1)
             .filter(|a| a.kind != Kind::Number)
@@ -199,9 +205,9 @@ fn bump(u: f32) -> f32 {
     3.0 * t * (1.0 - t)
 }
 
-struct Pen<'a> {
-    e: &'a mut Engraving,
-    sky: Skyline,
+pub(crate) struct Pen<'a> {
+    pub e: &'a mut Engraving,
+    pub sky: Skyline,
     spots: &'a [Spot],
 }
 
@@ -359,11 +365,7 @@ impl Pen<'_> {
     /// 曲线的两端和高度，绕开中间的东西。返回 (左端 y, 右端 y, 控制点高度)。
     fn bend(&self, a: &Arc, above: bool) -> (f32, f32, f32) {
         let d = if above { -1.0f32 } else { 1.0 };
-        let y0 = if a.at.1 == 1 {
-            self.spots_bass(a.at.0)
-        } else {
-            0.0
-        };
+        let y0 = if a.at.1 == 1 { self.bass(a.at.0) } else { 0.0 };
         let [xa, xb] = a.x;
         let len = xb - xa;
         // 以下把朝外的方向当作正
@@ -418,7 +420,7 @@ impl Pen<'_> {
         (l * d, r * d, h * d)
     }
 
-    fn spots_bass(&self, row: usize) -> f32 {
+    pub fn bass(&self, row: usize) -> f32 {
         let i = self.spots.partition_point(|s| s.row < row);
         self.spots[i].bass_y
     }
@@ -465,7 +467,7 @@ pub(crate) fn draw(
     ottavas: &mut [Ottava],
 ) -> Vec<f32> {
     let rows = spots.last().map_or(0, |s| s.row) + 1;
-    if sc.notes.iter().all(|n| n.marks.is_none()) {
+    if sc.notes.iter().all(|n| n.marks.is_none()) && sc.dynamics.is_empty() {
         return vec![0.0; rows];
     }
     let bass = |row: usize| spots[spots.partition_point(|s| s.row < row)].bass_y;
@@ -712,26 +714,34 @@ pub(crate) fn draw(
         }
     }
 
-    // ---- 八度记号：还在原来的高度，被别的记号顶到才往外让 ----
-    for o in ottavas.iter_mut() {
-        let above = o.shift > 0;
-        let (x0, x1) = (o.x0 - 0.6, o.x1 + 0.8);
-        let marks = pen.sky.within(o.at, x0, x1);
-        for a in marks.filter(|a| a.kind == Kind::Mark) {
-            o.y = if above {
-                o.y.min(a.top - 1.0)
-            } else {
-                o.y.max(a.bottom + 1.2)
-            };
+    // ---- 八度记号：还在原来的高度，被别的记号顶到才往外让。夹在两行谱表中间的先定，力度再躲开它 ----
+    for inner in [true, false] {
+        if !inner {
+            dynamics_draw::draw(&mut pen, sc, spots, edges, rows);
         }
-        let area = Area {
-            x0,
-            x1,
-            top: o.y - 0.9,
-            bottom: o.y + 0.7,
-            kind: Kind::Mark,
-        };
-        pen.sky.add(o.at, area);
+        for o in ottavas.iter_mut() {
+            let above = o.shift > 0;
+            if (above == (o.at.1 == 1)) != inner {
+                continue;
+            }
+            let (x0, x1) = (o.x0 - 0.6, o.x1 + 0.8);
+            let marks = pen.sky.within(o.at, x0, x1);
+            for a in marks.filter(|a| a.kind == Kind::Mark) {
+                o.y = if above {
+                    o.y.min(a.top - 1.0)
+                } else {
+                    o.y.max(a.bottom + 1.2)
+                };
+            }
+            let area = Area {
+                x0,
+                x1,
+                top: o.y - 0.9,
+                bottom: o.y + 0.7,
+                kind: Kind::Mark,
+            };
+            pen.sky.add(o.at, area);
+        }
     }
 
     // 横幅的上下边界要画得下记号，太离谱的除外

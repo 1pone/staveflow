@@ -12,8 +12,9 @@ const offline = (): Plugin => ({
     const all = ['./', ...files.map((f) => `./${f}`), './manifest.webmanifest', './icon-192.png', './favicon.svg']
     const hash = createHash('sha256').update(all.join())
     hash.update(readFileSync('index.html')).update(readFileSync('sw.js'))
-    // The glyph outlines inside the engine come from Bravura
+    // The glyph outlines inside the engine come from these fonts
     this.emitFile({ type: 'asset', fileName: 'Bravura-OFL.txt', source: readFileSync('../assets/font/OFL.txt') })
+    this.emitFile({ type: 'asset', fileName: 'Edwin-OFL.txt', source: readFileSync('../assets/font/Edwin-OFL.txt') })
     this.emitFile({
       type: 'asset',
       fileName: 'sw.js',

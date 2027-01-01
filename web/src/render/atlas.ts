@@ -71,7 +71,7 @@ export class Atlas {
   delete() { this.gl.deleteTexture(this.texture) }
 }
 
-/** Outlines from Bravura, in staff spaces. */
+/** Outlines from Bravura, and from Edwin for words such as cresc., in staff spaces. */
 export class MusicFont {
   static readonly BRACE = 0xe000
   /** Code point to index in the atlas. */

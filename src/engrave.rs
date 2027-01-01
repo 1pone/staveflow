@@ -100,6 +100,8 @@ pub struct Engraving {
     /// 正在画第几行，以及每个图元所在的行；只有分行排版（sheet.rs）用得到
     pub(crate) row: usize,
     rows: Vec<usize>,
+    /// 每行里各个时刻的横坐标，画力度时用
+    pub(crate) times: Vec<Vec<(i64, f32)>>,
 }
 
 fn staff_y(staff: u8, clef: Clef, step: i32, bass_y: f32) -> f32 {
@@ -397,6 +399,7 @@ impl Engraving {
             starts: sc.measures.iter().map(|m| m.start).collect(),
             row: 0,
             rows: vec![],
+            times: vec![],
         }
     }
 
@@ -588,6 +591,7 @@ impl Engraving {
         }
 
         let spots = vec![Spot { row: 0, bass_y }; sc.measures.len()];
+        e.times = vec![e.anchors.clone()];
         let gap = e.symbols(sc, &clefs, (&note_x, &rest_x), &spots, &[])[0];
         e.finish();
         (e, gap)
@@ -1621,6 +1625,7 @@ impl MusicFont {
             (0xE4C0, 0xE4C1),
             (0xE4E3, 0xE4EA),
             (0xE510, 0xE510),
+            (0xE520, 0xE53D),
             (0xE566, 0xE568),
             (0xE56C, 0xE56D),
             (0xE880, 0xE889),
@@ -1648,6 +1653,16 @@ impl MusicFont {
                 if let Some(p) = p {
                     glyphs.insert(ch, p);
                 }
+            }
+        }
+        // cresc. 一类的文字用另一个字体，一个 em 也是 1000
+        let text = ttf_parser::Face::parse(include_bytes!("../assets/font/Edwin-Italic.otf"), 0)
+            .expect("built-in font is corrupt");
+        for ch in (0x21..=0x7E).chain(0xC0..=0xFF).filter_map(char::from_u32) {
+            if let Some(id) = text.glyph_index(ch) {
+                let mut b = Outline(PathBuilder::new());
+                text.outline_glyph(id, &mut b);
+                glyphs.extend(b.0.finish().map(|p| (ch, p)));
             }
         }
         MusicFont {

@@ -85,7 +85,7 @@ final class Atlas {
     }
 }
 
-/// Outlines from Bravura, in staff spaces.
+/// Outlines from Bravura, and from Edwin for words such as cresc., in staff spaces.
 final class MusicFont {
     static let brace: UInt32 = 0xE000
     /// The wavy line of an arpeggio. It lies flat in the font and stands upright in scores.
@@ -94,21 +94,25 @@ final class MusicFont {
     static let codes: [UInt32] = [
         0xE000...0xE000, 0xE050...0xE062, 0xE080...0xE089, 0xE0A2...0xE0A4, 0xE1E7...0xE1E7,
         0xE240...0xE249, 0xE260...0xE264, 0xE4A0...0xE4A5, 0xE4A8...0xE4A9, 0xE4AC...0xE4AD,
-        0xE4C0...0xE4C1, 0xE4E3...0xE4EA, 0xE510...0xE510, 0xE566...0xE568, 0xE56C...0xE56D,
+        0xE4C0...0xE4C1, 0xE4E3...0xE4EA, 0xE510...0xE510, 0xE520...0xE53D, 0xE566...0xE568, 0xE56C...0xE56D,
         0xE880...0xE889, 0xEAA4...0xEAA4, arpeggio...arpeggio, 0xED10...0xED15,
+        0x21...0x7E, 0xC0...0xFF,
     ].flatMap { (r: ClosedRange<UInt32>) in Array(r) }
     static let index = Dictionary(uniqueKeysWithValues: codes.enumerated().map { ($1, UInt32($0)) })
 
     private let paths: [CGPath]
 
     init() {
-        var n = 0
-        let bytes = sf_font_data(&n)!
-        let data = CFDataCreateWithBytesNoCopy(nil, bytes, n, kCFAllocatorNull)!
-        let cg = CGFont(CGDataProvider(data: data)!)!
-        // One em is four staff spaces
-        let font = CTFontCreateWithGraphicsFont(cg, 4, nil, nil)
+        func font(_ get: (UnsafeMutablePointer<Int>) -> UnsafePointer<UInt8>?) -> CTFont {
+            var n = 0
+            let bytes = get(&n)!
+            let data = CFDataCreateWithBytesNoCopy(nil, bytes, n, kCFAllocatorNull)!
+            // One em is four staff spaces
+            return CTFontCreateWithGraphicsFont(CGFont(CGDataProvider(data: data)!)!, 4, nil, nil)
+        }
+        let music = font { sf_font_data($0) }, text = font { sf_text_font_data($0) }
         paths = Self.codes.map { code in
+            let font = code < 0x100 ? text : music
             var ch = [UniChar(code)], g = [CGGlyph(0)]
             guard CTFontGetGlyphsForCharacters(font, &ch, &g, 1) else { return CGMutablePath() }
             var t = code == Self.arpeggio
