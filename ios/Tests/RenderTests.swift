@@ -169,9 +169,19 @@ final class RenderTests: XCTestCase {
     }
 
     func testEveryKindOfMarkIsDrawn() throws {
+        // Trill, mordents, turn, fermata, arpeggio, fingers
+        try drawMarks("marks", [0xE566, 0xE56C, 0xE56D, 0xE567, 0xE4C0, 0xEAA9, 0xED11, 0xED15])
+    }
+
+    func testDynamicsAndWordsAreDrawn() throws {
+        // p, mp, f, and the letters of "cresc."
+        try drawMarks("dynamics", Set([0xE520, 0xE52C, 0xE522] + "cres.".unicodeScalars.map(\.value)))
+    }
+
+    private func drawMarks(_ name: String, _ glyphs: Set<UInt32>) throws {
         let r = try renderer()
         let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .appendingPathComponent("../../tests/data/marks.musicxml").standardizedFileURL
+            .appendingPathComponent("../../tests/data/\(name).musicxml").standardizedFileURL
         var new = false
         let index = sf_library_import(app, file.path, &new, nil)
         XCTAssertGreaterThanOrEqual(index, 0)
@@ -183,8 +193,7 @@ final class RenderTests: XCTestCase {
             XCTAssertNotNil(MusicFont.index[p.glyph], String(p.glyph, radix: 16))
             drawn.insert(p.glyph)
         }
-        // Trill, mordents, turn, fermata, arpeggio, fingers
-        XCTAssertTrue(drawn.isSuperset(of: [0xE566, 0xE56C, 0xE56D, 0xE567, 0xE4C0, 0xEAA9, 0xED11, 0xED15]))
+        XCTAssertTrue(drawn.isSuperset(of: glyphs), "\(glyphs.subtracting(drawn))")
         r.load(g)
         let size = CGSize(width: 1500, height: 500)
         XCTAssertEqual(sf_read_layout(app, 1500, 500, 14, false), 14)
@@ -194,7 +203,7 @@ final class RenderTests: XCTestCase {
         let picture = try draw(r, size) {
             r.render(ReadFrame(size: size, space: 14, reading: reading, tick: 0), to: $0)
         }
-        try picture.save("marks")
+        try picture.save(name)
         sf_read_close(app)
     }
 

@@ -20,7 +20,7 @@ install-path = "~/.local/bin"
 # Whether to install an updater program
 install-updater = false
 # Extra static files to include in each App (path relative to this Cargo.toml's dir)
-include = ["assets/font/OFL.txt"]
+include = ["assets/font/OFL.txt", "assets/font/Edwin-OFL.txt"]
 
 # GitHub's Apple silicon runners are often unavailable, so cross-compile on Intel
 [dist.github-custom-runners]

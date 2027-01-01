@@ -24,7 +24,7 @@ package() { # name, dpkg architecture, install prefix
   codesign -f -s - -i io.github.1pone.staveflow --generate-entitlement-der \
     --entitlements packaging/ios/entitlements.plist "$root$3/bin/staveflow"
   chmod 755 "$root$3/bin/staveflow"
-  cp LICENSE README.md assets/font/OFL.txt "$root$3/share/doc/staveflow/"
+  cp LICENSE README.md assets/font/OFL.txt assets/font/Edwin-OFL.txt "$root$3/share/doc/staveflow/"
   cat > "$root/DEBIAN/control" <<EOF
 Package: io.github.1pone.staveflow
 Name: Staveflow

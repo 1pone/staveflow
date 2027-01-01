@@ -182,7 +182,8 @@ If your terminal does support images but was not detected, run `staveflow --grap
 
 - MIDI files contain only performance data, so the staff is inferred: each hand is written as one voice, and single-track files are split between hands by pitch. Use MusicXML for accurate notation.
 - Slurs, fingerings, ornaments, arpeggios, articulations and fermatas in MusicXML files are drawn. Trills, mordents, turns, arpeggios, staccato and accents are also heard; in Bach, Handel, Scarlatti, Couperin, Rameau, Purcell, Haydn and Mozart trills start on the upper note, elsewhere on the written one. Fermatas do not stop the music.
-- Dynamic markings, hairpins, pedal marks and words such as *rit.* are not drawn. Dynamics and pedalling are still heard.
+- Dynamics, hairpins and words such as *cresc.* and *dim.* in MusicXML files are drawn, and the loudness follows them. Where no goal is written, a crescendo or diminuendo changes it by about one step.
+- Pedal marks and words such as *rit.* or *dolce* are not drawn. Pedalling is still heard.
 - In free play, notes are placed on the staff by time only; rhythm is not inferred.
 
 ## Development
@@ -223,7 +224,7 @@ The official library is the repository [staveflow-scores](https://github.com/1po
 - Piano sound: FreePats [Upright Piano KW](https://freepats.zenvoid.org/Piano/acoustic-grand-piano.html), CC0.
 - Yamaha C5 (download): [Salamander Grand Piano](https://freepats.zenvoid.org/Piano/acoustic-grand-piano.html) by Alexander Holm, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). Changed with `tools/make-sounds.py`: 5 of the 16 velocity layers, shorter looped samples, layers matched in loudness.
 - Steinway B (download): *Grand Piano, Steinway B* from the [Versilian Community Sample Library](https://github.com/sgossner/VCSL) by Versilian Studios, [CC0 1.0](https://github.com/sgossner/VCSL/blob/master/LICENSE). Changed with the same script: shorter looped samples, low rumble removed, keys and layers matched in loudness.
-- Music font: [Bravura](https://github.com/steinbergmedia/bravura), SIL OFL 1.1.
+- Music font: [Bravura](https://github.com/steinbergmedia/bravura), SIL OFL 1.1. Words in the score: [Edwin](https://github.com/MuseScoreFonts/Edwin), SIL OFL 1.1.
 - Scores:
   - *Twinkle, Twinkle, Little Star* and *Ode to Joy* were written for this project.
   - *Nocturne in C minor, Op. 48 No. 1* comes from the [Chopin first editions library](https://github.com/pl-wnifc/humdrum-chopin-first-editions), © The Fryderyk Chopin Institute, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Converted and corrected in [staveflow-scores](https://github.com/1pone/staveflow-scores/blob/main/scores/chopin/nocturnes/op-48-no-1.toml), which lists every change; the tempo values are approximations.

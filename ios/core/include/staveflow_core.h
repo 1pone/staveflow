@@ -50,7 +50,7 @@ enum {
 typedef struct {
     float x0, x1;     // horizontal extent, for culling
     float a[5];       // see the kinds above
-    uint32_t glyph;   // Unicode code point in Bravura
+    uint32_t glyph;   // Unicode code point in Bravura, below U+0100 in Edwin Italic
     float start, end; // ticks during which it sounds
     uint32_t flags;
     uint32_t pad;
@@ -102,6 +102,8 @@ bool sf_language_save(const char *home);
 
 // Bravura, for the glyph atlas. Static data.
 const uint8_t *sf_font_data(size_t *length);
+// Edwin Italic, for the glyphs below U+0100: words such as cresc.
+const uint8_t *sf_text_font_data(size_t *length);
 
 // ---- Library ----
 

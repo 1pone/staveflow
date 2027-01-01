@@ -248,7 +248,9 @@ fn every_glyph_has_an_outline() {
     // 各种记号都有的一份
     let marks = include_bytes!("../../../tests/data/marks.musicxml");
     assert!(t.import("marks.musicxml", marks) > 0);
-    for p in 0..6 {
+    let dynamics = include_bytes!("../../../tests/data/dynamics.musicxml");
+    assert!(t.import("dynamics.musicxml", dynamics) > 0);
+    for p in 0..7 {
         unsafe {
             assert!(sf_open(t.app(), p));
             let g = std::slice::from_raw_parts(web_geometry(&mut *t.w), 14);
