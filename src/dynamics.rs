@@ -68,10 +68,10 @@ pub fn is_sign(s: &str) -> bool {
 }
 
 /// 说强弱的词。前一组越来越强，后一组越来越弱，最后是直接说轻的。
-const GROW: [&str; 3] = ["cresc", "rinforz", "augment"];
+const GROW: [&str; 4] = ["cres", "rinf", "reinf", "augment"];
 const FADE: [&str; 12] = [
     "dim",
-    "decresc",
+    "decres",
     "smorz",
     "moren",
     "calando",
@@ -84,11 +84,21 @@ const FADE: [&str; 12] = [
     "verschwindend",
 ];
 const SOFT: [&str; 4] = ["sotto voce", "mezza voce", "mezzo voce", "a mezza"];
+/// 写成文字的力度，长的在前。
+const SPELT: [(&str, f32); 6] = [
+    ("pianissimo", 55.0),
+    ("fortissimo", 110.0),
+    ("mezzo piano", 74.0),
+    ("mezzo forte", 84.0),
+    ("piano", 64.0),
+    ("forte", 97.0),
+];
 /// 单独写没有意思，和上面的词或力度字母写在一起才收的。
-const WITH: [&str; 28] = [
+const WITH: [&str; 29] = [
     "sempre",
     "più",
     "piu",
+    "piú",
     "meno",
     "poco",
     "a",
@@ -120,18 +130,53 @@ fn has(text: &str, list: &[&str]) -> bool {
     list.iter().any(|w| text.contains(w))
 }
 
+/// 只有字母的一个个词，小写。
+fn split(text: &str) -> Vec<String> {
+    (text.to_lowercase().split(|c: char| !c.is_alphabetic()))
+        .filter(|w| !w.is_empty())
+        .map(String::from)
+        .collect()
+}
+
+/// m. v.、s. v.、sotto：mezza voce 和 sotto voce 的简写。
+fn soft(text: &str) -> bool {
+    has(text, &SOFT) || matches!(&split(text).join(" ")[..], "m v" | "s v" | "sotto")
+}
+
+/// 单独看说不清的半句话，如 sempre、poco a poco：旁边有别的力度才要。
+fn half(runs: &[Run]) -> bool {
+    runs.iter().all(|r| match r {
+        Run::Sign(_) => false,
+        Run::Words(w) => {
+            let w = split(w);
+            !w.iter().any(|w| SPELT.iter().any(|s| s.0 == w))
+                && w.iter().all(|w| WITH.contains(&&w[..]))
+        }
+    })
+}
+
 /// 一段 <words> 拆成力度字母和文字；和强弱无关的返回 None。beside：旁边就是力度字母。
+/// 半句话也会返回，由 Dynamics::new 看前后再定。
 pub fn words(text: &str, beside: bool) -> Option<Vec<Run>> {
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    // 拆成音节的 di - mi - nu - en - do
+    let text = text.replace(" - ", "");
     let low = text.to_lowercase();
-    let small: Vec<&str> = low
-        .split(|c: char| !c.is_alphabetic())
-        .filter(|w| !w.is_empty())
-        .collect();
+    let small = split(&text);
     let signs = text.split(' ').filter(|w| is_sign(w)).count();
-    let relative = has(&low, &["più", "piu", "meno"]) && has(&low, &["forte", "piano"]);
-    let loud = has(&low, &GROW) || has(&low, &FADE) || has(&low, &SOFT) || relative;
-    let joined = (beside || signs > 0) && small.iter().all(|w| WITH.contains(w) || is_sign(w));
+    let spelt = small.iter().any(|w| SPELT.iter().any(|s| s.0 == w));
+    // 大写的 Piano 单独写着多半是乐器名
+    let spelt = spelt && (small.len() > 1 || text == low);
+    let loud = has(&low, &GROW)
+        || has(&low, &FADE)
+        || soft(&low)
+        || spelt
+        || low.contains("forza")
+        || small.last().is_some_and(|w| w == "cre");
+    let joined = small
+        .iter()
+        .all(|w| WITH.contains(&&w[..]) || (beside || signs > 0) && is_sign(w));
+    let joined = joined && (small.len() > 1 || !["piano", "forte"].contains(&&low[..]));
     // 整段的说明文字不是写在谱表旁边的力度
     if small.is_empty() || small.len() > 9 || !(loud || joined) {
         return None;
@@ -218,6 +263,22 @@ impl Dynamics {
         d.spans
             .sort_by_key(|s| (s.from, s.to, s.staff, s.above, s.shape as u8));
         d.spans.dedup();
+        // 半句话后面两三小节内、或同一拍上有别的力度时才留下，一句话可以拆成好几条
+        let (mut next, mut keep) = (i64::MAX, vec![true; d.texts.len()]);
+        for (i, t) in d.texts.iter().enumerate().rev() {
+            let Kind::Text(runs) = &t.kind else { continue };
+            let just = |o: &Item| o.at > t.at - TPQ && matches!(&o.kind, Kind::Text(r) if !half(r));
+            if !half(runs)
+                || next.saturating_sub(t.at) <= 12 * TPQ
+                || d.texts[..i].iter().rev().take(4).any(just)
+            {
+                next = t.at;
+            } else {
+                keep[i] = false;
+            }
+        }
+        let mut keep = keep.into_iter();
+        d.texts.retain(|_| keep.next().unwrap());
         d
     }
 
@@ -296,7 +357,10 @@ fn effect(runs: &[Run]) -> (Option<Act>, f32) {
             None => {}
         }
     }
-    let (more, less) = (has(&text, &["più", "piu", "ancora"]), text.contains("meno"));
+    let (more, less) = (
+        has(&text, &["più", "piu", "piú", "ancora"]),
+        text.contains("meno"),
+    );
     if more || less {
         let soft = match act {
             Some(Act::Set(v)) => v < f32::from(USUAL),
@@ -310,8 +374,14 @@ fn effect(runs: &[Run]) -> (Option<Act>, f32) {
         act = act.or(Some(Act::Grow(false, None)));
     } else if has(&text, &GROW) {
         act = act.or(Some(Act::Grow(true, None)));
-    } else if has(&text, &SOFT) {
+    } else if soft(&text) {
         act = act.or(Some(Act::Set(62.0)));
+    } else if text.contains("forza") {
+        act = act.or(Some(Act::Shift(10.0)));
+    } else if !has(&text, &["non ", "ma "])
+        && let Some(s) = SPELT.iter().find(|s| text.contains(s.0))
+    {
+        act = act.or(Some(Act::Set(s.1)));
     }
     (act, hit)
 }
@@ -504,11 +574,54 @@ mod tests {
         );
         assert_eq!(words("sempre", true), Some(vec![text("sempre")]));
         for w in [
-            "sempre", "Allegro", "dolce", "rit.", "Fine", "a tempo", "", "simile",
+            "Piano", "Allegro", "dolce", "rit.", "Fine", "a tempo", "", "simile",
         ] {
             assert_eq!(words(w, false), None, "{w}");
         }
         assert_eq!(words("Allegro molto", true), None);
+        // 各种简写和拼写
+        for w in [
+            "cres.",
+            "Cres",
+            "decres.",
+            "rinf.",
+            "m.v.",
+            "s. v.",
+            "sempre piano e legato",
+            "piano",
+            "con tutta forza",
+        ] {
+            assert_eq!(words(w, false), Some(vec![text(w)]), "{w}");
+        }
+        let v = Some(vec![text("diminuendo")]);
+        assert_eq!(words("di - mi - nu - en - do", false), v);
+    }
+
+    /// sempre、poco a poco 单独成条时，后面接着力度才要。
+    #[test]
+    fn half_sentences_need_the_other_half() {
+        let at = |at: i64, r: Run| Item {
+            at,
+            staff: 0,
+            above: false,
+            alone: false,
+            kind: Kind::Text(vec![r]),
+        };
+        let left = |items: &[Item]| {
+            let d = Dynamics::new(items.to_vec(), &[]);
+            d.texts.iter().map(|t| t.at / TPQ).collect::<Vec<_>>()
+        };
+        let long = 40 * TPQ;
+        let all = [
+            at(0, text("sempre")),
+            at(long, text("poco")),
+            at(long + TPQ, text("a poco")),
+            at(long + 3 * TPQ, text("cres.")),
+            at(2 * long, sign("p")),
+            at(2 * long, text("sempre")),
+            at(3 * long, text("molto")),
+        ];
+        assert_eq!(left(&all), [40, 41, 43, 80, 80]);
     }
 
     #[test]
@@ -523,6 +636,12 @@ mod tests {
         assert_eq!(e(&[text("meno"), sign("f")]).0, Some(Act::Shift(-10.0)));
         assert_eq!(e(&[text("decresc.")]).0, Some(Act::Grow(false, None)));
         assert_eq!(e(&[text("sempre cresc.")]).0, Some(Act::Grow(true, None)));
+        assert_eq!(e(&[text("decres.")]).0, Some(Act::Grow(false, None)));
+        assert_eq!(e(&[text("m. v.")]).0, Some(Act::Set(62.0)));
+        assert_eq!(e(&[text("sempre piano")]).0, Some(Act::Set(64.0)));
+        assert_eq!(e(&[text("sempre pianissimo")]).0, Some(Act::Set(55.0)));
+        assert_eq!(e(&[text("più forte")]).0, Some(Act::Shift(10.0)));
+        assert_eq!(e(&[text("sempre")]).0, None);
         assert!(is_sign("ffz") && is_sign("sffz") && !is_sign("mm") && !is_sign("rs"));
     }
 }

@@ -388,17 +388,19 @@ pub(crate) fn glyph_extent(c: char) -> (f32, f32, f32) {
 impl Sheet {
     /// 排成 width 宽的若干行。
     pub fn new(sc: &Score, width: f32) -> Sheet {
-        let (s, gaps) = Sheet::lay(sc, width, &[]);
-        // 两行谱表之间的记号放不下的行，拉开一点重排
-        if s.systems
-            .iter()
-            .zip(&gaps)
-            .any(|(s, g)| *g > s.bass_y + 0.1)
-        {
-            Sheet::lay(sc, width, &gaps).0
-        } else {
-            s
+        let (mut s, mut gaps) = Sheet::lay(sc, width, &[]);
+        // 两行谱表之间的记号放不下的行，拉开一点重排。跨谱表的连线会跟着变，偶尔要再来一次
+        for _ in 0..2 {
+            let tight = |(s, g): (&System, &f32)| *g > s.bass_y + 0.1;
+            if !s.systems.iter().zip(&gaps).any(tight) {
+                break;
+            }
+            for (s, g) in s.systems.iter().zip(&mut gaps) {
+                *g = g.max(s.bass_y);
+            }
+            (s, gaps) = Sheet::lay(sc, width, &gaps);
         }
+        s
     }
 
     /// gaps 是每行两行谱表至少相距多少；返回记号需要的距离。
