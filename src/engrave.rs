@@ -130,6 +130,20 @@ pub(crate) struct Spot {
     pub bass_y: f32,
 }
 
+/// 一行里的一段八度记号。
+pub(crate) struct Ottava {
+    /// 行、谱表
+    pub at: (usize, u8),
+    /// 正数在上方
+    pub shift: i8,
+    pub x0: f32,
+    pub x1: f32,
+    /// 虚线的高度
+    pub y: f32,
+    /// 下一行还接着，虚线画到行尾，不收口
+    pub open: bool,
+}
+
 pub(crate) struct Chord {
     pub at: Spot,
     pub staff: u8,
@@ -1025,40 +1039,9 @@ impl Engraving {
         }
 
         // ---- 八度记号 ----
+        let mut ottavas: Vec<Ottava> = vec![];
         for st in 0..2u8 {
-            let mut run: Option<(i8, f32, f32, f32, usize)> = None;
-            // on：下一行还接着，虚线画到行尾，不收口
-            let flush = |e: &mut Engraving, r: Option<(i8, f32, f32, f32, usize)>, on: bool| {
-                if let Some((o, a, b, y, row)) = r {
-                    e.row = row;
-                    let b = if on { edges[row].1 - 0.8 } else { b };
-                    e.push(
-                        a,
-                        2.0,
-                        Shape2::Glyph(sym::OTTAVA, a - 0.6, y + 0.6, 0.8),
-                        None,
-                    );
-                    let mut x = a + 1.2;
-                    while x < b + 0.6 {
-                        e.push(
-                            x,
-                            0.5,
-                            Shape2::Line(x, y, (x + 0.5).min(b + 0.8), y, 0.1),
-                            None,
-                        );
-                        x += 1.0;
-                    }
-                    if on {
-                        return;
-                    }
-                    e.push(
-                        b,
-                        1.0,
-                        Shape2::Line(b + 0.8, y, b + 0.8, y + f32::from(o.signum()) * 0.7, 0.1),
-                        None,
-                    );
-                }
-            };
+            let mut run: Option<Ottava> = None;
             for c in chords.iter().filter(|c| c.staff == st) {
                 let o = sc.notes[c.notes[0]].ottava;
                 let y0 = if st == 1 { c.at.bass_y } else { 0.0 };
@@ -1068,22 +1051,54 @@ impl Engraving {
                     (c.lo + 4.4).max(y0 + 6.0)
                 };
                 match &mut run {
-                    Some(r) if r.0 == o && r.4 == c.at.row => {
-                        r.2 = c.x;
-                        r.3 = if o > 0 { r.3.min(y) } else { r.3.max(y) };
+                    Some(r) if r.shift == o && r.at.0 == c.at.row => {
+                        r.x1 = c.x;
+                        r.y = if o > 0 { r.y.min(y) } else { r.y.max(y) };
                     }
                     _ => {
-                        let on = run.is_some_and(|r| r.0 == o);
-                        flush(e, run.take(), on);
-                        if o != 0 {
-                            run = Some((o, c.x, c.x, y, c.at.row));
+                        if let Some(mut r) = run.take() {
+                            if r.shift == o {
+                                r.open = true;
+                                r.x1 = edges[r.at.0].1 - 0.8;
+                            }
+                            ottavas.push(r);
                         }
+                        run = (o != 0).then_some(Ottava {
+                            at: (c.at.row, st),
+                            shift: o,
+                            x0: c.x,
+                            x1: c.x,
+                            y,
+                            open: false,
+                        });
                     }
                 }
             }
-            flush(e, run, false);
+            ottavas.extend(run);
         }
-        marks_draw::draw(e, sc, &chords, spots, edges, first)
+        // 八度记号在最外面，等其他记号放好再画
+        let gaps = marks_draw::draw(e, sc, &chords, spots, edges, first, &mut ottavas);
+        for r in &ottavas {
+            e.ottava(r);
+        }
+        gaps
+    }
+
+    fn ottava(&mut self, r: &Ottava) {
+        let (a, b, y) = (r.x0, r.x1, r.y);
+        self.row = r.at.0;
+        let sign = Shape2::Glyph(sym::OTTAVA, a - 0.6, y + 0.6, 0.8);
+        self.push(a, 2.0, sign, None);
+        let mut x = a + 1.2;
+        while x < b + 0.6 {
+            let dash = Shape2::Line(x, y, (x + 0.5).min(b + 0.8), y, 0.1);
+            self.push(x, 0.5, dash, None);
+            x += 1.0;
+        }
+        if !r.open {
+            let hook = y + f32::from(r.shift.signum()) * 0.7;
+            self.push(b, 1.0, Shape2::Line(b + 0.8, y, b + 0.8, hook, 0.1), None);
+        }
     }
 
     pub(crate) fn rows(&self) -> &[usize] {

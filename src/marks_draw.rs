@@ -1,13 +1,14 @@
 //! 连线、指法、装饰音、琶音、奏法画在哪里。
 //!
-//! 音符排好之后，按「轮廓」往外放：先放离音头最近的断奏，再放指法、连线，最外面是装饰音和延长号。
+//! 音符排好之后，按「轮廓」往外放：先放离音头最近的断奏，再放指法、装饰音、连线，最外面是延长号。
+//! 连线两端的音，指法和装饰音放在连线外面。
 //! 每放一个，轮廓就往外推一点，后面的自然不会压到前面的。
 
-use crate::engrave::{Chord, Engraving, Prim, Shape2, Spot};
+use crate::engrave::{Chord, Engraving, Ottava, Prim, Shape2, Spot};
 use crate::marks::*;
 use crate::score::Score;
 use crate::sheet::{extent, glyph_extent};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub(crate) const ARPEGGIO: char = '\u{EAA9}';
 /// 琶音波浪线一节的长度
@@ -19,7 +20,7 @@ const TRILL_WAVE: char = '\u{EAA4}';
 /// 每个音所在的和弦要不要给琶音留地方。
 pub(crate) fn arpeggio_room(sc: &Score) -> Vec<f32> {
     let of = |n: &crate::score::Note| n.marks.as_ref().is_some_and(|m| m.arpeggio.is_some());
-    let wave: std::collections::HashSet<(i64, u8)> = (sc.notes.iter())
+    let wave: HashSet<(i64, u8)> = (sc.notes.iter())
         .filter(|n| of(n))
         .map(|n| (n.start, n.staff))
         .collect();
@@ -51,18 +52,19 @@ enum Kind {
     Number,
 }
 
-/// 每行每个谱表已经占住的地方，按横向每 CELL 间一格存放。
-struct Skyline(HashMap<(usize, u8, i32), Vec<Area>>);
+/// 每行每个谱表已经占住的地方，按横向每 CELL 间一格存放：`[行 × 2 + 谱表][格]`。
+struct Skyline(Vec<Vec<Vec<Area>>>);
 
 impl Skyline {
     const CELL: f32 = 4.0;
 
-    fn cells(x0: f32, x1: f32) -> std::ops::RangeInclusive<i32> {
-        (x0 / Skyline::CELL).floor() as i32..=(x1 / Skyline::CELL).floor() as i32
+    fn cells(x0: f32, x1: f32) -> std::ops::RangeInclusive<usize> {
+        // 负数都算第 0 格
+        (x0 / Skyline::CELL) as usize..=(x1 / Skyline::CELL) as usize
     }
 
     fn new(prims: &[Prim], rows: &[usize], from: usize, bass_y: impl Fn(usize) -> f32) -> Skyline {
-        let mut sky = Skyline(HashMap::new());
+        let mut sky = Skyline(Vec::new());
         for (i, (p, &row)) in prims.iter().zip(rows).enumerate() {
             // 音符之前画的东西里只管小节号
             if i < from && !p.faint {
@@ -71,10 +73,10 @@ impl Skyline {
             let (top, bottom) = extent(p);
             let staff = match (p.tint, &p.s) {
                 (Some(t), _) => t.hand & 1,
-                // 休止符、连音数字、八度记号，看离哪行谱表近
+                // 休止符、连音数字，看离哪行谱表近
                 (None, Shape2::Glyph(..)) if p.faint => 0,
                 (None, Shape2::Glyph(c, ..)) => match *c as u32 {
-                    0xE4E3..=0xE4EA | 0xE510 | 0xE880..=0xE889 => {
+                    0xE4E3..=0xE4EA | 0xE880..=0xE889 => {
                         u8::from((top + bottom) / 2.0 > bass_y(row) / 2.0 + 2.0)
                     }
                     _ => continue,
@@ -115,14 +117,26 @@ impl Skyline {
     }
 
     fn add(&mut self, (row, staff): (usize, u8), a: Area) {
-        for c in Skyline::cells(a.x0, a.x1) {
-            self.0.entry((row, staff, c)).or_default().push(a);
+        let (i, cells) = (row * 2 + usize::from(staff), Skyline::cells(a.x0, a.x1));
+        if self.0.len() <= i {
+            self.0.resize_with(i + 1, Vec::new);
+        }
+        let line = &mut self.0[i];
+        if line.len() <= *cells.end() {
+            line.resize_with(cells.end() + 1, Vec::new);
+        }
+        for c in cells {
+            line[c].push(a);
         }
     }
 
     fn within(&self, (row, staff): (usize, u8), x0: f32, x1: f32) -> impl Iterator<Item = &Area> {
-        Skyline::cells(x0, x1)
-            .filter_map(move |c| self.0.get(&(row, staff, c)))
+        let line = self.0.get(row * 2 + usize::from(staff));
+        let line = line.map_or(&[][..], |l| l);
+        let cells = Skyline::cells(x0, x1);
+        let end = line.len().min(cells.end() + 1);
+        line[end.min(*cells.start())..end]
+            .iter()
             .flatten()
             .filter(move |a| a.x0 <= x1 && a.x1 >= x0)
     }
@@ -136,38 +150,33 @@ impl Skyline {
             .reduce(|p, q| if (q - p) * d > 0.0 { q } else { p })
     }
 
-    /// 两行谱表至少要离多远，记号才不会碰到对面的东西。没有记号时为 0。
-    fn gap(&self, row: usize, bass_y: f32) -> f32 {
+    /// 每行的两行谱表至少要离多远，记号才不会碰到对面的东西。没有记号的行是 0。
+    fn gaps(&self, rows: usize, bass_y: impl Fn(usize) -> f32) -> Vec<f32> {
         const NONE: f32 = 1e6;
-        let mut low: HashMap<i32, [f32; 2]> = HashMap::new();
-        let mut high: HashMap<i32, [f32; 2]> = HashMap::new();
-        for (&(r, staff, c), list) in &self.0 {
-            if r != row {
-                continue;
-            }
-            for a in list {
-                // [全部，只算记号]
-                if staff == 0 {
-                    let e = low.entry(c).or_insert([5.0, -NONE]);
-                    e[0] = e[0].max(a.bottom);
+        let none = Vec::new();
+        let mut need = vec![0.0f32; rows];
+        for (row, need) in need.iter_mut().enumerate() {
+            let line = |staff: usize| self.0.get(row * 2 + staff).unwrap_or(&none);
+            let (upper, lower) = (line(0), line(1));
+            for c in 0..upper.len().max(lower.len()) {
+                // 上谱表的最低处、下谱表的最高处，各有 [全部, 只算记号]
+                let (mut low, mut high) = ([5.0, -NONE], [-1.0, NONE]);
+                for a in upper.get(c).into_iter().flatten() {
+                    low[0] = a.bottom.max(low[0]);
                     if a.kind == Kind::Mark {
-                        e[1] = e[1].max(a.bottom);
-                    }
-                } else {
-                    let top = a.top - bass_y;
-                    let e = high.entry(c).or_insert([-1.0, NONE]);
-                    e[0] = e[0].min(top);
-                    if a.kind == Kind::Mark {
-                        e[1] = e[1].min(top);
+                        low[1] = a.bottom.max(low[1]);
                     }
                 }
+                for a in lower.get(c).into_iter().flatten() {
+                    let top = a.top - bass_y(row);
+                    high[0] = top.min(high[0]);
+                    if a.kind == Kind::Mark {
+                        high[1] = top.min(high[1]);
+                    }
+                }
+                let n = (low[1] - high[0]).max(low[0] - high[1]) + 0.4;
+                *need = need.max(n);
             }
-        }
-        let mut need = 0.0f32;
-        for &c in low.keys().chain(high.keys()) {
-            let l = low.get(&c).copied().unwrap_or([5.0, -NONE]);
-            let h = high.get(&c).copied().unwrap_or([-1.0, NONE]);
-            need = need.max(l[1] - h[0] + 0.4).max(l[0] - h[1] + 0.4);
         }
         need
     }
@@ -358,7 +367,8 @@ impl Pen<'_> {
         let steep = len * 0.45;
         l = l.max(r - steep);
         r = r.max(l - steep);
-        let points: Vec<(f32, f32)> = self
+        // (横向位置, 曲线在这里有多高, 要高过的 y)
+        let points: Vec<(f32, f32, f32)> = self
             .sky
             .within(a.at, xa + 0.3, xb - 0.3)
             .filter(|b| b.kind != Kind::Number)
@@ -367,13 +377,12 @@ impl Pen<'_> {
                 [(b.x0, y), ((b.x0 + b.x1) / 2.0, y), (b.x1, y)]
             })
             .filter(|(x, _)| (xa + 0.3..=xb - 0.3).contains(x))
-            .map(|(x, y)| ((x - xa) / len, y))
+            .map(|(x, y)| ((x - xa) / len, bump((x - xa) / len), y))
             .collect();
         let least = (0.5 + len * 0.055).clamp(0.6, 2.2).min(len * 0.3) / 0.75;
         let most = (0.7 + len * 0.22).clamp(least, 5.0);
         let mut h = least;
-        for &(u, y) in &points {
-            let b = bump(u);
+        for &(u, b, y) in &points {
             if b > 0.3 {
                 h = h.max((y - l - (r - l) * u) / b);
             }
@@ -383,7 +392,7 @@ impl Pen<'_> {
         for _ in 0..8 {
             let worst = points
                 .iter()
-                .map(|&(u, y)| (y - (l + (r - l) * u + h * bump(u)), u))
+                .map(|&(u, b, y)| (y - (l + (r - l) * u + h * b), u))
                 .max_by(|a, b| a.0.total_cmp(&b.0));
             let Some((miss, u)) = worst.filter(|w| w.0 > 0.02) else {
                 break;
@@ -434,7 +443,7 @@ impl Pen<'_> {
     }
 }
 
-/// 画出全部记号，返回每行的两行谱表至少要离多远。
+/// 画出全部记号，返回每行的两行谱表至少要离多远。八度记号只往外让，由调用的人画。
 pub(crate) fn draw(
     e: &mut Engraving,
     sc: &Score,
@@ -442,6 +451,7 @@ pub(crate) fn draw(
     spots: &[Spot],
     edges: &[(f32, f32)],
     from: usize,
+    ottavas: &mut [Ottava],
 ) -> Vec<f32> {
     let rows = spots.last().map_or(0, |s| s.row) + 1;
     if sc.notes.iter().all(|n| n.marks.is_none()) {
@@ -463,10 +473,11 @@ pub(crate) fn draw(
         let n = &sc.notes[c.notes[0]];
         n.start + n.dur.max(1)
     };
+    let measure: Vec<_> = chords.iter().map(|c| sc.measure_at(c.start)).collect();
     let shared: Vec<bool> = (0..chords.len())
         .map(|k| {
             let c = &chords[k];
-            let m = sc.measure_at(c.start);
+            let m = measure[k];
             let hit = |o: &Chord| {
                 o.staff == c.staff
                     && o.voice != c.voice
@@ -474,9 +485,11 @@ pub(crate) fn draw(
                     && o.start < end(c)
                     && c.start < end(o)
             };
-            let near = |o: &&Chord| sc.measure_at(o.start) == m;
-            chords[..k].iter().rev().take_while(near).any(hit)
-                || chords[k + 1..].iter().take_while(near).any(hit)
+            let near = |o: &usize| measure[*o] == m;
+            (0..k).rev().take_while(near).any(|o| hit(&chords[o]))
+                || (k + 1..chords.len())
+                    .take_while(near)
+                    .any(|o| hit(&chords[o]))
         })
         .collect();
     let marks = |c: &Chord| {
@@ -548,17 +561,17 @@ pub(crate) fn draw(
         slurs.push((s, above));
     }
     slurs.sort_by_key(|(s, _)| (sc.notes[s.to].start - sc.notes[s.from].start, s.from));
-    let mut tips: HashMap<(usize, bool), ()> = HashMap::new();
+    let mut tips: HashSet<(usize, bool)> = HashSet::new();
     for (s, above) in &slurs {
-        tips.insert((of[s.from], *above), ());
-        tips.insert((of[s.to], *above), ());
+        tips.insert((of[s.from], *above));
+        tips.insert((of[s.to], *above));
     }
 
     // ---- 指法：连线两端的放在连线外面，其余在里面 ----
     let fingers = |pen: &mut Pen, outer: bool| {
         for (k, c) in chords.iter().enumerate() {
             for above in [true, false] {
-                if tips.contains_key(&(k, above)) != outer {
+                if tips.contains(&(k, above)) != outer {
                     continue;
                 }
                 let mut list: Vec<&[Finger]> = vec![];
@@ -586,6 +599,44 @@ pub(crate) fn draw(
         }
     };
     fingers(&mut pen, false);
+
+    // ---- 装饰音：和指法一样，连线两端的在外面，中间的在里面 ----
+    let ornaments = |pen: &mut Pen, outer: bool| {
+        let mut trills: HashMap<usize, f32> = HashMap::new();
+        for (k, c) in chords.iter().enumerate() {
+            let above = !shared[k] || c.stem;
+            if tips.contains(&(k, above)) != outer {
+                continue;
+            }
+            let list = marks(c);
+            let wave = list.iter().any(|(_, m)| m.waves.iter().any(|w| w.start));
+            let kind = list.iter().find_map(|(_, m)| m.ornament);
+            if let Some(kind) = kind.or(wave.then_some(Ornament::Trill)) {
+                let signs = list
+                    .iter()
+                    .map(|(_, m)| m.signs)
+                    .find(|s| *s != [None; 2])
+                    .unwrap_or_default();
+                trills.insert(k, pen.ornament(c, kind, signs, above));
+            }
+        }
+        for w in &sc.waves {
+            let (a, b) = (&chords[of[w.from]], &chords[of[w.to]]);
+            let Some(&y) = trills.get(&of[w.from]) else {
+                continue;
+            };
+            for row in a.at.row..=b.at.row {
+                let edge = edges.get(row).copied().unwrap_or_default();
+                let mut x = if row == a.at.row { a.x + 1.3 } else { edge.0 };
+                let end = if row == b.at.row { b.x + 0.4 } else { edge.1 };
+                while x + 0.5 < end {
+                    pen.place((row, a.staff), TRILL_WAVE, x, y, 1.0);
+                    x += 0.95;
+                }
+            }
+        }
+    };
+    ornaments(&mut pen, false);
 
     // ---- 连线，短的在里面 ----
     for (s, above) in &slurs {
@@ -634,37 +685,7 @@ pub(crate) fn draw(
     }
     fingers(&mut pen, true);
 
-    // ---- 装饰音 ----
-    let mut trills: HashMap<usize, (f32, bool)> = HashMap::new();
-    for (k, c) in chords.iter().enumerate() {
-        let list = marks(c);
-        let wave = list.iter().any(|(_, m)| m.waves.iter().any(|w| w.start));
-        let kind = list.iter().find_map(|(_, m)| m.ornament);
-        if let Some(kind) = kind.or(wave.then_some(Ornament::Trill)) {
-            let above = !shared[k] || c.stem;
-            let signs = list
-                .iter()
-                .map(|(_, m)| m.signs)
-                .find(|s| *s != [None; 2])
-                .unwrap_or_default();
-            trills.insert(k, (pen.ornament(c, kind, signs, above), above));
-        }
-    }
-    for w in &sc.waves {
-        let (a, b) = (&chords[of[w.from]], &chords[of[w.to]]);
-        let Some(&(y, _)) = trills.get(&of[w.from]) else {
-            continue;
-        };
-        for row in a.at.row..=b.at.row {
-            let edge = edges.get(row).copied().unwrap_or_default();
-            let mut x = if row == a.at.row { a.x + 1.3 } else { edge.0 };
-            let end = if row == b.at.row { b.x + 0.4 } else { edge.1 };
-            while x + 0.5 < end {
-                pen.place((row, a.staff), TRILL_WAVE, x, y, 1.0);
-                x += 0.95;
-            }
-        }
-    }
+    ornaments(&mut pen, true);
 
     // ---- 延长号 ----
     for (k, c) in chords.iter().enumerate() {
@@ -675,19 +696,36 @@ pub(crate) fn draw(
         }
     }
 
+    // ---- 八度记号：还在原来的高度，被别的记号顶到才往外让 ----
+    for o in ottavas.iter_mut() {
+        let above = o.shift > 0;
+        let (x0, x1) = (o.x0 - 0.6, o.x1 + 0.8);
+        let marks = pen.sky.within(o.at, x0, x1);
+        for a in marks.filter(|a| a.kind == Kind::Mark) {
+            o.y = if above {
+                o.y.min(a.top - 1.0)
+            } else {
+                o.y.max(a.bottom + 1.2)
+            };
+        }
+        let area = Area {
+            x0,
+            x1,
+            top: o.y - 0.9,
+            bottom: o.y + 0.7,
+            kind: Kind::Mark,
+        };
+        pen.sky.add(o.at, area);
+    }
+
     // 横幅的上下边界要画得下记号，太离谱的除外
     let (mut top, mut bottom) = (0.0f32, 0.0f32);
-    for a in pen
-        .sky
-        .0
-        .values()
-        .flatten()
-        .filter(|a| a.kind == Kind::Mark)
-    {
+    let all = pen.sky.0.iter().flatten().flatten();
+    for a in all.filter(|a| a.kind == Kind::Mark) {
         top = top.min(a.top - 0.5);
         bottom = bottom.max(a.bottom + 0.5);
     }
-    let gaps = (0..rows).map(|r| pen.sky.gap(r, bass(r))).collect();
+    let gaps = pen.sky.gaps(rows, bass);
     let limit = bass(0) + 12.0;
     let e = pen.e;
     e.top = e.top.min(top.max(-8.0));
