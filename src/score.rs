@@ -370,7 +370,8 @@ impl Score {
 
     fn build_play(&mut self) {
         // MIDI 里每个音自带力度，不去改
-        let curve = (!self.dynamics.is_empty()).then(|| Curve::new(&self.dynamics, &self.measures));
+        let curve = (!self.dynamics.is_empty())
+            .then(|| Curve::new(&self.dynamics, &self.measures, &self.notes));
         if let Some(c) = &curve {
             for n in &mut self.notes {
                 n.vel = if n.grace > 0 {

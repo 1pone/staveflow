@@ -74,27 +74,30 @@ fn everything_is_read() {
 fn loudness_follows_the_signs() {
     let s = sample();
     let v = |bar, hand| vels(&s, bar, hand);
-    // 写在两行谱表中间的管两只手
-    assert_eq!(v(1, 0), [64; 4]);
-    assert_eq!(v(1, 1), [64; 4]);
+    // 写在两行谱表中间的管两只手；这份谱子两手一样疏密，不分主次
+    assert_eq!(v(1, 0), [66; 4]);
+    assert_eq!(v(1, 1), [66; 4]);
     // 渐强从 p 一路走到下一小节的 f
-    assert_eq!(v(2, 0), [64, 72, 81, 89]);
+    let up = v(2, 0);
+    assert!(up[0] == 66 && up.is_sorted() && up[3] > 82, "{up:?}");
     assert_eq!(v(2, 1), v(2, 0));
-    assert_eq!(v(3, 0)[..2], [97, 97]);
-    assert!(v(3, 0)[3] < 90, "{:?}", v(3, 0));
+    assert_eq!(v(3, 0)[..2], [92, 92]);
+    assert!(v(3, 0)[3] < 88, "{:?}", v(3, 0));
     // 文字和虚线跨三个小节，走到 ff
     let all = [v(4, 0), v(5, 0), v(6, 0)].concat();
     assert!(
-        all.is_sorted() && all[11] == 110 && all[10] > all[0] + 15,
+        all.is_sorted() && all[11] == 103 && all[10] > all[0] + 12,
         "{all:?}"
     );
-    // sfz 只强调一个音；più f 比原来更响
-    assert_eq!(v(7, 0), [127, 110, 110, 120]);
+    // sfz 只强调一个音，不顶到头；più f 比原来更响
+    let hit = v(7, 0);
+    assert!((106..=115).contains(&hit[0]), "{hit:?}");
+    assert!(hit[1] == 103 && hit[3] > 105, "{hit:?}");
     // 两只手各有各的力度
     assert_eq!(v(8, 0), [74; 4]);
     let left = v(8, 1);
     assert!(
-        left[0] == 55 && left.is_sorted() && left[3] > 60,
+        left[0] == 58 && left.is_sorted() && left[3] > 60,
         "{left:?}"
     );
     // dim. 后面没有写到哪里，也要轻下去
@@ -103,9 +106,9 @@ fn loudness_follows_the_signs() {
         dim.is_sorted_by(|a, b| a >= b) && dim[3] < dim[0],
         "{dim:?}"
     );
-    assert_eq!(v(10, 0), [55; 4]);
+    assert_eq!(v(10, 0)[..3], [58; 3]);
     // fp：一个响的音，后面是 p
-    assert_eq!(v(11, 0), [97]);
+    assert_eq!(v(11, 0), [88]);
     assert_eq!(v(12, 1).len(), 1);
 }
 
@@ -131,7 +134,7 @@ fn a_long_trill_swells() {
         <note><pitch><step>C</step><octave>5</octave></pitch><duration>4</duration></note></measure></part></score-partwise>";
     let v: Vec<u8> = parse(xml).unwrap().play.iter().map(|p| p.vel).collect();
     assert!(
-        v.len() > 15 && v.is_sorted() && v[0] == 64 && v[v.len() - 2] > 100,
+        v.len() > 15 && v.is_sorted() && v[0] == 66 && v[v.len() - 2] > 95,
         "{v:?}"
     );
 }
@@ -304,4 +307,57 @@ fn repeated_signs_are_drawn_once() {
     };
     assert_eq!(times("pp"), 1);
     assert_eq!(times("sf"), 8);
+}
+
+/// 没写渐强却换了一两档的，提前靠过去；ff 接 pp 和写了 subito 的照旧突变。
+#[test]
+fn levels_change_gradually_unless_meant() {
+    let sign = |s: &str| mark(&format!("<dynamics><{s}/></dynamics>"));
+    let change = |from: &str, to: String| {
+        let s = score(&[bar([&sign(from), "", "", ""]), bar([&to, "", "", ""])]);
+        vels(&s, 1, 0)
+    };
+    let v = change("mp", sign("f"));
+    assert!(v[..3] == [74; 3] && (77..=85).contains(&v[3]), "{v:?}");
+    assert_eq!(change("ff", sign("pp")), [103; 4]);
+    let sub =
+        mark("<words>subito</words></direction-type><direction-type><dynamics><f/></dynamics>");
+    assert_eq!(change("mp", sub), [74; 4]);
+}
+
+/// 左手弹和弦伴奏时比旋律轻一些；没写力度的谱子不受影响。
+#[test]
+fn the_accompaniment_is_lighter() {
+    let chord = ["3", "4"].map(|o| {
+        let chord = if o == "4" { "<chord/>" } else { "" };
+        format!(
+            "<note>{chord}<pitch><step>C</step><octave>{o}</octave></pitch>\
+             <duration>1</duration><staff>2</staff></note>"
+        )
+    });
+    let left = format!(
+        "<backup><duration>4</duration></backup>{}",
+        chord.concat().repeat(4)
+    );
+    let p = mark("<dynamics><p/></dynamics>");
+    let s = score(&[bar([&p, "", "", ""]) + &left, bar([""; 4]) + &left]);
+    assert_eq!(vels(&s, 1, 0), [66; 4]);
+    assert_eq!(vels(&s, 1, 1), [60; 8]);
+    let s = score(&[bar([""; 4]) + &left]);
+    assert_eq!(vels(&s, 1, 0)[0], vels(&s, 1, 1)[0]);
+}
+
+/// 渐强里有按着不动的长音时，不把它的时间都算进去，到了 f 才不会跳一大截。
+#[test]
+fn a_held_note_does_not_hold_back_the_crescendo() {
+    let note = |d: f32| {
+        format!(
+            "<note><pitch><step>C</step><octave>5</octave></pitch><duration>{d}</duration></note>"
+        )
+    };
+    let p = mark("<dynamics><p/></dynamics>") + &mark("<wedge type=\"crescendo\"/>");
+    let f = mark("<wedge type=\"stop\"/>") + &mark("<dynamics><f/></dynamics>");
+    let s = score(&[p + &note(0.25).repeat(4) + &note(3.0), f + &note(4.0)]);
+    let v = vels(&s, 1, 0);
+    assert!(v.is_sorted() && v[0] == 66 && v[4] >= 79, "{v:?}");
 }
