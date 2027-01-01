@@ -381,6 +381,7 @@ fn notate(notes: &[Raw], hand: u8, grid: &Grid, raw: &mut [RawMeasure], starts: 
                     accidental: None,
                     vel: n.vel,
                     ottava: 0,
+                    marks: None,
                 });
             }
         }

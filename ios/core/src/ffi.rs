@@ -31,7 +31,7 @@ impl From<&Prim> for SFPrim {
             Shape2::Glyph(c, x, y, s) => (0, c as u32, [x, y, s, 0.0, 0.0]),
             Shape2::Line(x0, y0, x1, y1, t) => (LINE, 0, [x0, y0, x1, y1, t]),
             Shape2::Beam(x0, y0, x1, y1, t) => (BEAM, 0, [x0, y0, x1, y1, t]),
-            Shape2::Tie(x0, x1, y, h) => (TIE, 0, [x0, x1, y, h, 0.0]),
+            Shape2::Tie(x0, x1, y, h, fall) => (TIE, 0, [x0, x1, y, h, fall]),
         };
         let mut flags = kind | if p.faint { FAINT } else { 0 };
         let (mut start, mut end) = (f32::INFINITY, f32::INFINITY);

@@ -1,5 +1,6 @@
 //! 乐谱数据模型，以及从「原始小节」展开反复记号、生成演奏事件的逻辑。
 
+use crate::marks::{self, Marks, Slur, Voiced};
 use std::collections::HashMap;
 
 /// 每个四分音符的 tick 数，可被 2^5、3^2、5、7 整除，常见连音都是整数。
@@ -63,6 +64,7 @@ pub struct Note {
     pub accidental: Option<i32>,
     pub vel: u8,
     pub ottava: i8,
+    pub marks: Option<Box<Marks>>,
 }
 
 #[derive(Clone, Debug)]
@@ -107,6 +109,9 @@ pub struct Score {
     pub clef_changes: Vec<(i64, u8, Clef)>,
     pub tempos: Vec<(i64, f64)>,
     pub pedals: Vec<(i64, bool)>,
+    pub slurs: Vec<Slur>,
+    /// 颤音后面的波浪线
+    pub waves: Vec<Slur>,
     pub play: Vec<PlayNote>,
 }
 
@@ -304,6 +309,8 @@ impl Score {
                 n.midi,
             )
         });
+        s.slurs = marks::join(&s.notes, |m| &m.slurs);
+        s.waves = marks::join(&s.notes, |m| &m.waves);
         s.compute_accidentals();
         s.build_play();
         s
@@ -347,26 +354,29 @@ impl Score {
 
     fn build_play(&mut self) {
         let mut open: HashMap<(u8, u8), usize> = HashMap::new();
-        let mut play: Vec<PlayNote> = vec![];
-        for n in &self.notes {
+        let mut play: Vec<Voiced> = vec![];
+        for (note, n) in self.notes.iter().enumerate() {
             let key = (n.staff, n.midi);
             if n.grace > 0 {
                 let unit = TPQ / 8;
                 let start = (n.start - n.grace as i64 * unit).max(0);
-                play.push(PlayNote {
-                    start,
-                    end: start + unit,
-                    midi: n.midi,
-                    vel: n.vel,
-                    hand: n.staff,
+                play.push(Voiced {
+                    note,
+                    play: PlayNote {
+                        start,
+                        end: start + unit,
+                        midi: n.midi,
+                        vel: n.vel,
+                        hand: n.staff,
+                    },
                 });
                 continue;
             }
             if n.tie_stop
                 && let Some(&p) = open.get(&key)
-                && (play[p].end - n.start).abs() < TPQ / 16
+                && (play[p].play.end - n.start).abs() < TPQ / 16
             {
-                play[p].end = n.start + n.dur;
+                play[p].play.end = n.start + n.dur;
                 if !n.tie_start {
                     open.remove(&key);
                 }
@@ -377,22 +387,27 @@ impl Score {
                 .iter_mut()
                 .rev()
                 .take(24)
+                .map(|v| &mut v.play)
                 .find(|p| p.start == n.start && p.midi == n.midi && p.hand == n.staff)
             {
                 d.end = d.end.max(n.start + n.dur);
                 continue;
             }
-            play.push(PlayNote {
-                start: n.start,
-                end: n.start + n.dur,
-                midi: n.midi,
-                vel: n.vel,
-                hand: n.staff,
+            play.push(Voiced {
+                note,
+                play: PlayNote {
+                    start: n.start,
+                    end: n.start + n.dur,
+                    midi: n.midi,
+                    vel: n.vel,
+                    hand: n.staff,
+                },
             });
             if n.tie_start {
                 open.insert(key, play.len() - 1);
             }
         }
+        let mut play = marks::perform(self, play);
         play.sort_by_key(|p| (p.start, p.midi));
         self.play = play;
     }

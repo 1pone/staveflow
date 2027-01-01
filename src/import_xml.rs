@@ -1,6 +1,7 @@
 //! MusicXML（.musicxml / .xml / .mxl）导入。
 
 use crate::lang::tr;
+use crate::marks::{self, At, End};
 use crate::score::*;
 use anyhow::{Context, Result, anyhow, bail};
 use roxmltree::{Document, Node, ParsingOptions};
@@ -185,6 +186,8 @@ fn parse_part(
     let mut shifts: Vec<Shift> = vec![];
     let mut abs = 0i64;
     let mut starts = vec![];
+    // 连线、波浪线的两端
+    let mut ends: [Vec<At>; 2] = [vec![], vec![]];
 
     for (mi, m) in part
         .children()
@@ -445,6 +448,14 @@ fn parse_part(
                         _ => Beam::None,
                     };
                     *has_beam |= beam != Beam::None;
+                    let (marks, loose) = marks::read(e, staff, pi);
+                    for (ends, loose) in ends.iter_mut().zip(loose) {
+                        ends.extend(loose.into_iter().map(|end| At {
+                            note: (mi, out.notes.len()),
+                            time: (abs + start, 0),
+                            end,
+                        }));
+                    }
                     out.notes.push(Note {
                         start,
                         dur,
@@ -467,6 +478,7 @@ fn parse_part(
                         accidental: None,
                         vel: 80,
                         ottava: 0,
+                        marks,
                     });
                     let idx = out.notes.len() - 1;
                     if grace {
@@ -503,6 +515,24 @@ fn parse_part(
         starts.push(abs);
         abs += out.len;
         raw[mi] = out;
+    }
+    for (kind, ends) in ends.iter_mut().enumerate() {
+        for e in ends.iter_mut() {
+            // 倚音离主音越远越早
+            e.time.1 = -i16::from(raw[e.note.0].notes[e.note.1].grace);
+        }
+        for (k, (a, b)) in marks::pair(ends).into_iter().enumerate() {
+            let id = (pi as u32) << 24 | k as u32;
+            for (at, start) in [(ends[a], true), (ends[b], false)] {
+                let note = &mut raw[at.note.0].notes[at.note.1];
+                let m = note.marks.get_or_insert_default();
+                [&mut m.slurs, &mut m.waves][kind].push(End {
+                    id,
+                    start,
+                    above: at.end.2,
+                });
+            }
+        }
     }
     dyns.sort_by_key(|d| d.0);
     for (mi, &s0) in starts.iter().enumerate() {

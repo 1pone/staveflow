@@ -3,6 +3,7 @@
 //! 整首曲子排成一条无限长的横幅，坐标单位是「线间距」(space)；绘制时按播放位置横向平移。
 //! 每个小节内部匀速，小节之间的宽度按最密的音符决定，所以滚动既平稳又不会挤在一起。
 
+use crate::marks_draw::{self, arpeggio_room};
 use crate::score::*;
 use crate::sheet::{extent, glyph_extent};
 use std::collections::HashMap;
@@ -62,8 +63,8 @@ pub enum Shape2 {
     Line(f32, f32, f32, f32, f32),
     /// 符杠：左上 x y、右上 x y、厚度
     Beam(f32, f32, f32, f32, f32),
-    /// 连音线：x0 x1 y 弧高（负数向上）
-    Tie(f32, f32, f32, f32),
+    /// 延音线、连线：x0 x1 左端 y 弧高（负数向上）、右端比左端低多少
+    Tie(f32, f32, f32, f32, f32),
 }
 
 /// 一个图元。x、x1 是用来裁剪的横向范围；y 坐标以上谱表最上线为 0，向下为正。
@@ -129,18 +130,22 @@ pub(crate) struct Spot {
     pub bass_y: f32,
 }
 
-struct Chord {
-    at: Spot,
-    staff: u8,
-    voice: u16,
-    start: i64,
-    grace: u8,
-    notes: Vec<usize>,
-    x: f32,
+pub(crate) struct Chord {
+    pub at: Spot,
+    pub staff: u8,
+    pub voice: u16,
+    pub start: i64,
+    pub grace: u8,
+    pub notes: Vec<usize>,
+    pub x: f32,
     up: bool,
     /// 靠近符杆根部、梢部的音头 y
-    lo: f32,
-    hi: f32,
+    pub lo: f32,
+    pub hi: f32,
+    /// 符杆实际朝上；跨谱表的符杠组里可能和 up 不同
+    pub stem: bool,
+    /// 音头和临时记号最左边的 x
+    pub left: f32,
 }
 
 /// tick 时某个谱表所用的谱号。
@@ -382,6 +387,17 @@ impl Engraving {
     }
 
     pub fn new(sc: &Score) -> Engraving {
+        let (e, gap) = Engraving::lay(sc, 0.0);
+        // 两行谱表之间的记号放不下，就拉开一点重排
+        if gap > e.bass_y + 0.1 {
+            Engraving::lay(sc, gap.min(14.0)).0
+        } else {
+            e
+        }
+    }
+
+    /// 两行谱表至少相距 least；返回记号需要的距离。
+    fn lay(sc: &Score, least: f32) -> (Engraving, f32) {
         // 每个音当时所用的谱号
         let clefs: Vec<Clef> = sc
             .notes
@@ -401,7 +417,7 @@ impl Engraving {
                 bass_low = bass_low.max(y + 1.0);
             }
         }
-        let bass_y = (treble_low + 2.5 - bass_high).clamp(9.5, 13.5);
+        let bass_y = (treble_low + 2.5 - bass_high).clamp(9.5, 13.5).max(least);
         let mut e = Engraving::blank(
             sc,
             bass_y,
@@ -411,6 +427,7 @@ impl Engraving {
 
         // ---- 横向位置 ----
         let flags = flagged(sc);
+        let room = arpeggio_room(sc);
         let mut x = 0.0f32;
         let mut note_x = vec![0.0f32; sc.notes.len()];
         let mut rest_x = vec![0.0f32; sc.rests.len()];
@@ -437,7 +454,12 @@ impl Engraving {
                 .map(|i| sc.notes[i].grace)
                 .max()
                 .unwrap_or(0);
-            let mut lead = 1.5 + first_acc as f32 * 0.9 + f32::from(first_grace) * 1.1;
+            let first_wave = ns
+                .clone()
+                .filter(|&i| sc.notes[i].start == m.start)
+                .map(|i| room[i])
+                .fold(0.0, f32::max);
+            let mut lead = 1.5 + first_acc as f32 * 0.9 + f32::from(first_grace) * 1.1 + first_wave;
             let prev = mi.checked_sub(1).map(|p| &sc.measures[p]);
             let line_x = x;
             let mut cx = x + 0.7;
@@ -479,7 +501,9 @@ impl Engraving {
             on.push(end);
             on.sort();
             on.dedup();
-            let has_acc = ns.clone().any(|i| sc.notes[i].accidental.is_some());
+            let has_acc = ns
+                .clone()
+                .any(|i| sc.notes[i].accidental.is_some() || room[i] > 0.0);
             let min_gap = on
                 .windows(2)
                 .map(|w| w[1] - w[0])
@@ -507,7 +531,11 @@ impl Engraving {
             for i in ns.clone() {
                 note_x[i] = xt(sc.notes[i].start)
                     - f32::from(sc.notes[i].grace) * 1.15
-                    - if sc.notes[i].grace > 0 { 0.5 } else { 0.0 };
+                    - if sc.notes[i].grace > 0 {
+                        0.5 + room[i]
+                    } else {
+                        0.0
+                    };
             }
             for &r in &rs {
                 rest_x[r] = if sc.rests[r].full_measure {
@@ -546,9 +574,9 @@ impl Engraving {
         }
 
         let spots = vec![Spot { row: 0, bass_y }; sc.measures.len()];
-        e.symbols(sc, &clefs, (&note_x, &rest_x), &spots, &[]);
+        let gap = e.symbols(sc, &clefs, (&note_x, &rest_x), &spots, &[])[0];
         e.finish();
-        e
+        (e, gap)
     }
 
     /// 换调、换拍的记号，返回占用的宽度。
@@ -598,7 +626,7 @@ impl Engraving {
     }
 
     /// 横向位置定好之后，画音符、休止符和它们之间的连线。edges 是每行左右两端的 x，
-    /// 跨行的连线在那里断开。
+    /// 跨行的连线在那里断开。返回每行的两行谱表至少要离多远才放得下记号。
     pub(crate) fn symbols(
         &mut self,
         sc: &Score,
@@ -606,8 +634,9 @@ impl Engraving {
         (note_x, rest_x): (&[f32], &[f32]),
         spots: &[Spot],
         edges: &[(f32, f32)],
-    ) {
+    ) -> Vec<f32> {
         let e = self;
+        let first = e.prims.len();
         let y_of = |i: usize| {
             let n = &sc.notes[i];
             staff_y(
@@ -675,6 +704,8 @@ impl Engraving {
                     up: true,
                     lo: 0.0,
                     hi: 0.0,
+                    stem: true,
+                    left: 0.0,
                 });
                 chords.len() - 1
             });
@@ -714,11 +745,12 @@ impl Engraving {
 
         // ---- 音头、加线、附点、临时记号 ----
         let mut acc_cols: HashMap<(i64, u8, u8), Vec<Vec<f32>>> = HashMap::new();
-        for c in &chords {
+        for c in &mut chords {
             e.row = c.at.row;
             let sc_ = if c.grace > 0 { 0.62 } else { 1.0 };
             let w = HEAD_W * sc_;
             let left = c.x - w / 2.0;
+            c.left = left - if c.up { 0.0 } else { 0.1 };
             let staff0 = if c.staff == 1 { c.at.bass_y } else { 0.0 };
             let order: Vec<usize> = if c.up {
                 c.notes.clone()
@@ -789,6 +821,7 @@ impl Engraving {
                     cols[k].push(y);
                     let ax = left - (1.15 + k as f32 * 1.0) * sc_ - if left_disp { w } else { 0.0 };
                     e.push(ax, 1.0, Shape2::Glyph(accidental_glyph(a), ax, y, sc_), t);
+                    c.left = c.left.min(ax);
                 }
             }
         }
@@ -805,6 +838,9 @@ impl Engraving {
                 .collect();
         }
         groups.retain(|g| g.len() >= 2);
+        for c in &mut chords {
+            c.stem = c.up;
+        }
         let mut beamed = vec![false; chords.len()];
         for g in &groups {
             for &c in g {
@@ -884,7 +920,13 @@ impl Engraving {
                             e.push(
                                 a,
                                 b - a,
-                                Shape2::Tie(a, b, y + d * 0.6, d * (0.5 + (b - a) * 0.05).min(1.3)),
+                                Shape2::Tie(
+                                    a,
+                                    b,
+                                    y + d * 0.6,
+                                    d * (0.5 + (b - a) * 0.05).min(1.3),
+                                    0.0,
+                                ),
                                 Some(tint(i)),
                             );
                         }
@@ -1041,6 +1083,11 @@ impl Engraving {
             }
             flush(e, run, false);
         }
+        marks_draw::draw(e, sc, &chords, spots, edges, first)
+    }
+
+    pub(crate) fn rows(&self) -> &[usize] {
+        &self.rows
     }
 
     /// 每行的图元。
@@ -1123,6 +1170,7 @@ impl Engraving {
             };
             for &c in g {
                 chords[c].up = up;
+                chords[c].stem = up;
             }
         }
         let (a, b) = (g[0], *g.last().unwrap());
@@ -1178,13 +1226,14 @@ impl Engraving {
         let up0 = chords[a].up;
         let line = |x: f32| y0 + slope * (x - xa);
         for &c in g {
-            let ch = &chords[c];
+            let ch = &mut chords[c];
             // 跨谱表时符杆方向看音头在符杠哪一边
             let up = if mixed {
                 (ch.lo + ch.hi) / 2.0 > line(ch.x)
             } else {
                 ch.up
             };
+            ch.stem = up;
             let x = sx(ch, up);
             let from = if up {
                 ch.lo - 0.17 * s
@@ -1551,9 +1600,18 @@ impl MusicFont {
             (0xE1E7, 0xE1E7),
             (0xE240, 0xE249),
             (0xE260, 0xE264),
+            (0xE4A0, 0xE4A5),
+            (0xE4A8, 0xE4A9),
+            (0xE4AC, 0xE4AD),
+            (0xE4C0, 0xE4C1),
             (0xE4E3, 0xE4EA),
             (0xE510, 0xE510),
+            (0xE566, 0xE568),
+            (0xE56C, 0xE56D),
             (0xE880, 0xE889),
+            (0xEAA4, 0xEAA4),
+            (0xEAA9, 0xEAA9),
+            (0xED10, 0xED15),
         ];
         for ch in ranges
             .into_iter()
@@ -1563,7 +1621,16 @@ impl MusicFont {
             if let Some(id) = face.glyph_index(ch) {
                 let mut b = Outline(PathBuilder::new());
                 face.outline_glyph(id, &mut b);
-                if let Some(p) = b.0.finish() {
+                // 琶音的波浪线在字体里是横的，竖过来用
+                let p = b.0.finish().and_then(|p| {
+                    if ch == marks_draw::ARPEGGIO {
+                        let w = 0.12 * f32::from(face.units_per_em());
+                        p.transform(Transform::from_row(0.0, -1.0, 1.0, 0.0, w, 0.0))
+                    } else {
+                        Some(p)
+                    }
+                });
+                if let Some(p) = p {
                     glyphs.insert(ch, p);
                 }
             }
@@ -1736,19 +1803,25 @@ impl<'a> Canvas<'a> {
                     );
                 }
             }
-            Shape2::Tie(x0, x1, y, h) => {
-                let mut b = PathBuilder::new();
+            // 两头细中间粗
+            Shape2::Tie(x0, x1, y, h, fall) => {
                 let (a, z, y, h) = (x0 * sp + ox, x1 * sp + ox, self.y(y), h * sp);
-                let q = (z - a) * 0.25;
+                let (q, fall) = ((z - a) * 0.25, fall * sp);
+                let (thin, more) = ((0.1 * sp).max(0.8), 0.08 * sp);
+                let mut b = PathBuilder::new();
                 b.move_to(a, y);
-                b.cubic_to(a + q, y + h, z - q, y + h, z, y);
+                let (p, r) = (y + fall * 0.25 + h, y + fall * 0.75 + h);
+                b.cubic_to(a + q, p + more, z - q, r + more, z, y + fall);
+                b.cubic_to(z - q, r - more, a + q, p - more, a, y);
+                b.close();
                 if let Some(p) = b.finish() {
+                    let (c, tr) = (paint(c), Transform::identity());
                     let s = Stroke {
-                        width: (0.16 * sp).max(1.0),
+                        width: thin,
                         ..Default::default()
                     };
-                    self.pm
-                        .stroke_path(&p, &paint(c), &s, Transform::identity(), None);
+                    self.pm.fill_path(&p, &c, FillRule::Winding, tr, None);
+                    self.pm.stroke_path(&p, &c, &s, tr, None);
                 }
             }
         }

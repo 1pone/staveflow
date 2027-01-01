@@ -6,6 +6,7 @@
 use crate::engrave::{
     Engraving, Prim, Shape2, Spot, clef_at, flagged, head, rest_glyph, rest_sides, sym,
 };
+use crate::marks_draw::arpeggio_room;
 use crate::score::{Clef, Score, TPQ};
 use std::collections::HashMap;
 use std::ops::Range;
@@ -103,7 +104,7 @@ impl Bar {
     }
 }
 
-fn bars(sc: &Score, clefs: &[Clef]) -> Vec<Bar> {
+fn bars(sc: &Score, clefs: &[Clef], room: &[f32]) -> Vec<Bar> {
     let flags = flagged(sc);
     let mut rests: Vec<_> = sc.rests.iter().filter(|r| !r.full_measure).collect();
     rests.sort_by_key(|r| r.start);
@@ -168,10 +169,12 @@ fn bars(sc: &Score, clefs: &[Clef]) -> Vec<Bar> {
             let mut steps: Vec<i32> = chord.iter().map(|n| n.step).collect();
             steps.sort();
             let second = steps.windows(2).any(|w| w[1] - w[0] == 1);
+            let wave = room[n0 + i];
             let mut left = HALF + cols.len() as f32 * 1.05 + if second { 1.0 } else { 0.0 };
             if chord[0].grace > 0 {
-                left = left * 0.62 + f32::from(chord[0].grace) * 1.15 + 0.5;
+                left = left * 0.62 + f32::from(chord[0].grace) * 1.15 + 0.5 + wave;
             } else {
+                left += wave;
                 let dots = chord.iter().map(|n| n.shape.dots).max().unwrap_or(0);
                 let mut right = HALF + if second { 1.0 } else { 0.0 };
                 if dots > 0 {
@@ -292,7 +295,11 @@ pub(crate) fn extent(p: &Prim) -> (f32, f32) {
         }
         Shape2::Line(_, a, _, b, _) => (a.min(b), a.max(b)),
         Shape2::Beam(_, a, _, b, t) => (a.min(b), a.max(b) + t),
-        Shape2::Tie(_, _, y, h) => (y + h.min(0.0), y + h.max(0.0)),
+        // 曲线只到控制点的四分之三
+        Shape2::Tie(_, _, y, h, fall) => (
+            y.min(y + fall) + h.min(0.0) * 0.75,
+            y.max(y + fall) + h.max(0.0) * 0.75,
+        ),
     }
 }
 
@@ -314,6 +321,18 @@ pub(crate) fn glyph_extent(c: char) -> (f32, f32, f32) {
         0xE261 | 0xE262 => (1.45, 1.45, 1.0),
         0xE263 => (0.55, 0.55, 1.0),
         0xE264 => (1.8, 0.75, 1.65),
+        0xE4A0 => (1.0, 0.0, 1.37),
+        0xE4A1 => (0.0, 1.0, 1.37),
+        0xE4A2 => (0.35, 0.0, 0.35),
+        0xE4A3 => (0.0, 0.35, 0.35),
+        0xE4A4 => (0.2, 0.0, 1.36),
+        0xE4A5 => (0.0, 0.2, 1.36),
+        0xE4A8 => (1.17, 0.0, 0.37),
+        0xE4A9 => (0.0, 1.17, 0.37),
+        0xE4AC => (1.03, 0.01, 0.95),
+        0xE4AD => (0.01, 1.03, 0.95),
+        0xE4C0 => (1.33, 0.02, 2.43),
+        0xE4C1 => (0.01, 1.35, 2.43),
         0xE4E3 => (0.05, 0.55, 1.15),
         0xE4E4 => (0.6, 0.05, 1.15),
         0xE4E5 => (1.5, 1.5, 1.1),
@@ -323,7 +342,15 @@ pub(crate) fn glyph_extent(c: char) -> (f32, f32, f32) {
         0xE4E9 => (1.75, 3.05, 1.7),
         0xE4EA => (2.8, 3.05, 1.95),
         0xE510 => (1.9, 0.2, 5.0),
+        0xE566 => (1.57, 0.05, 2.1),
+        0xE567 | 0xE568 => (0.88, 0.01, 1.85),
+        0xE56C => (0.99, 0.01, 2.92),
+        0xE56D => (1.29, 0.3, 2.94),
         0xE880..=0xE889 => (1.6, 0.2, 1.5),
+        0xEAA4 => (0.85, 0.0, 1.1),
+        // 竖过来用的，见 MusicFont
+        0xEAA9 => (1.18, 0.15, 0.5),
+        0xED10..=0xED15 => (1.04, 0.02, 0.95),
         _ => (1.1, 1.1, 2.0),
     }
 }
@@ -331,13 +358,29 @@ pub(crate) fn glyph_extent(c: char) -> (f32, f32, f32) {
 impl Sheet {
     /// 排成 width 宽的若干行。
     pub fn new(sc: &Score, width: f32) -> Sheet {
+        let (s, gaps) = Sheet::lay(sc, width, &[]);
+        // 两行谱表之间的记号放不下的行，拉开一点重排
+        if s.systems
+            .iter()
+            .zip(&gaps)
+            .any(|(s, g)| *g > s.bass_y + 0.1)
+        {
+            Sheet::lay(sc, width, &gaps).0
+        } else {
+            s
+        }
+    }
+
+    /// gaps 是每行两行谱表至少相距多少；返回记号需要的距离。
+    fn lay(sc: &Score, width: f32, gaps: &[f32]) -> (Sheet, Vec<f32>) {
         let width = width.max(24.0);
         let clefs: Vec<Clef> = sc
             .notes
             .iter()
             .map(|n| clef_at(sc, n.start, n.staff))
             .collect();
-        let bars = bars(sc, &clefs);
+        let room = arpeggio_room(sc);
+        let bars = bars(sc, &clefs, &room);
         let sides = rest_sides(sc);
         // 换拍的那一行才写拍号
         let time = |m: usize| {
@@ -390,7 +433,8 @@ impl Sheet {
         let mut note_x = vec![0.0; sc.notes.len()];
         let mut rest_x = vec![0.0; sc.rests.len()];
         for (ri, r) in rows.iter().enumerate() {
-            let bass_y = bass_gap(sc, &clefs, &sides, r);
+            let least = gaps.get(ri).map_or(0.0, |g| g.min(20.0));
+            let bass_y = bass_gap(sc, &clefs, &sides, r).max(least);
             for s in &mut spots[r.clone()] {
                 *s = Spot { row: ri, bass_y };
             }
@@ -449,9 +493,9 @@ impl Sheet {
             let a = &at[spots[sc.measure_at(t)].row];
             a[a.partition_point(|p| p.0 < t).min(a.len() - 1)].1
         };
-        for (x, n) in note_x.iter_mut().zip(&sc.notes) {
+        for (i, (x, n)) in note_x.iter_mut().zip(&sc.notes).enumerate() {
             let g = f32::from(n.grace);
-            *x = x_of(n.start) - g * 1.15 - if n.grace > 0 { 0.5 } else { 0.0 };
+            *x = x_of(n.start) - g * 1.15 - if n.grace > 0 { 0.5 + room[i] } else { 0.0 };
         }
         for (x, r) in rest_x.iter_mut().zip(&sc.rests) {
             *x = x_of(r.start);
@@ -464,7 +508,7 @@ impl Sheet {
                 *x = (a[i].1 - 1.5 + a[end.min(a.len() - 1)].1) / 2.0;
             }
         }
-        e.symbols(sc, &clefs, (&note_x, &rest_x), &spots, &edges);
+        let gaps = e.symbols(sc, &clefs, (&note_x, &rest_x), &spots, &edges);
 
         // ---- 归到各行 ----
         let mut sheet = Sheet {
@@ -531,7 +575,7 @@ impl Sheet {
                 at: std::mem::take(&mut at[ri]),
             });
         }
-        sheet
+        (sheet, gaps)
     }
 
     pub fn system_at(&self, tick: f64) -> usize {
@@ -654,9 +698,17 @@ mod tests {
             0xE1E7..=0xE1E7,
             0xE240..=0xE249,
             0xE260..=0xE264,
+            0xE4A0..=0xE4A5,
+            0xE4A8..=0xE4A9,
+            0xE4AC..=0xE4AD,
+            0xE4C0..=0xE4C1,
             0xE4E3..=0xE4EA,
             0xE510..=0xE510,
+            0xE566..=0xE568,
+            0xE56C..=0xE56D,
             0xE880..=0xE889,
+            0xEAA4..=0xEAA4,
+            0xED10..=0xED15,
         ];
         for c in used.into_iter().flatten().filter_map(char::from_u32) {
             let b = face.glyph_index(c).and_then(|g| face.glyph_bounding_box(g));

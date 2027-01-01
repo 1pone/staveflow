@@ -28,6 +28,7 @@ fn note(start: i64, dur: i64, midi: u8) -> Note {
         accidental: None,
         vel: 80,
         ottava: 0,
+        marks: None,
     }
 }
 
