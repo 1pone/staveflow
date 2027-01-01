@@ -2,6 +2,7 @@
 
 use crate::audio;
 use crate::lang::tr;
+use crate::official::Entry;
 use crate::score::{Score, TimeMap};
 use crate::shelf::{Note, Shelf, clean, fold};
 use crate::{import_midi, import_xml, jbroot, t};
@@ -104,7 +105,13 @@ impl Store for Disk {
         p.exists().then(|| std::fs::read(p).unwrap_or_default())
     }
     fn write(&mut self, p: &Path, b: &[u8]) -> Result<()> {
-        std::fs::write(p, b).with_context(|| t!("Cannot write {}", "无法写入 {}", p.display()))
+        // 先写到隐藏的文件里，中途出错不会在曲库里留下半份
+        let name = p.file_name().unwrap_or_default().to_string_lossy();
+        let part = p.with_file_name(format!(".{name}.part"));
+        std::fs::write(&part, b)
+            .and_then(|_| std::fs::rename(&part, p))
+            .inspect_err(|_| drop(std::fs::remove_file(&part)))
+            .with_context(|| t!("Cannot write {}", "无法写入 {}", p.display()))
     }
     fn delete(&mut self, p: &Path) -> Result<()> {
         Ok(std::fs::remove_file(p)?)
@@ -406,9 +413,13 @@ impl Library {
     /// 解析成功后把原文件复制进曲库，返回条目下标；已存在相同文件时直接返回旧条目。
     pub fn import(&mut self, src: &Path) -> Result<(usize, bool)> {
         let (bytes, score) = load_file(src)?;
-        std::fs::create_dir_all(&self.dir)
-            .with_context(|| t!("Cannot create {}", "无法创建 {}", self.dir.display()))?;
+        self.make_dir()?;
         self.add(src, &bytes, score, &mut Disk)
+    }
+
+    fn make_dir(&self) -> Result<()> {
+        std::fs::create_dir_all(&self.dir)
+            .with_context(|| t!("Cannot create {}", "无法创建 {}", self.dir.display()))
     }
 
     /// 导入的后一半：给解析好的文件起名、存放并列入曲库。
@@ -456,6 +467,51 @@ impl Library {
             break;
         }
         Ok((self.items.len() - 1, true))
+    }
+
+    /// 官方曲库的这一首下载过没有，是第几条。
+    pub fn official(&self, e: &Entry) -> Option<usize> {
+        let key = format!("file:{}", e.file());
+        self.items.iter().position(|i| i.key == key)
+    }
+
+    /// 收下从官方曲库下载的一首，返回条目下标。
+    pub fn download(&mut self, e: &Entry, bytes: &[u8]) -> Result<usize> {
+        self.make_dir()?;
+        self.download_to(e, bytes, &mut Disk)
+    }
+
+    /// 曲名、作曲、难度用索引里的，放进与作曲家同名的文件夹。
+    pub fn download_to(
+        &mut self,
+        e: &Entry,
+        bytes: &[u8],
+        store: &mut impl Store,
+    ) -> Result<usize> {
+        let (want, got) = (e.bytes, bytes.len() as u64);
+        if want != got {
+            bail!(t!(
+                "The download is damaged ({got} of {want} bytes)",
+                "下载的文件不完整（{got} / {want} 字节）"
+            ));
+        }
+        if let Some(i) = self.official(e) {
+            return Ok(i);
+        }
+        let dst = self.dir.join(e.file());
+        let score = load_bytes(&dst, bytes)?;
+        store.write(&dst, bytes)?;
+        self.put(score, dst);
+        let i = self.items.len() - 1;
+        // 用另一种语言下载过这位作曲家的，还放在那个文件夹
+        let there = |c: &&String| self.folders().iter().any(|f| fold(f) == fold(c));
+        let folder = e.composers().iter().find(there);
+        let folder = folder.map_or(e.composer(), String::as_str);
+        if let Err(why) = self.edit(i, e.title(), e.composer(), e.level, Some(folder)) {
+            let _ = self.remove_from(i, store);
+            return Err(why);
+        }
+        Ok(i)
     }
 
     /// 只删曲库里的副本，不动用户原来的文件。内置乐曲以后可以恢复。

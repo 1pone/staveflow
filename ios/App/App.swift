@@ -55,7 +55,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     func sceneWillResignActive(_ scene: UIScene) { try? Self.model.get().releaseAll() }
 }
 
-/// For screenshots and measurements: -open <n>, -free, -seek <s>, -play, -perf, -sounds, -lang en|zh, -folded yes|no.
+/// For screenshots and measurements: -open <n>, -free, -seek <s>, -play, -perf, -sounds, -official, -lang en|zh, -folded yes|no.
 enum LaunchOptions {
     static func apply(to m: AppModel) {
         let a = ProcessInfo.processInfo.arguments
@@ -64,6 +64,7 @@ enum LaunchOptions {
         if let f = value("-folded") { m.folded = f == "yes" }
         if a.contains("-free") { m.openFree() }
         if a.contains("-sounds") { m.choosingSound = true }
+        if a.contains("-official") { m.openOfficial() }
         guard let i = value("-open").flatMap(Int.init) else { return }
         m.open(i)
         if let s = value("-seek").flatMap(Double.init) { m.scrub(to: s) }

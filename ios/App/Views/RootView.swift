@@ -43,6 +43,7 @@ struct RootView: View {
         .tint(.accent)
         .persistentSystemOverlaysHidden()
         .sheet(isPresented: $model.choosingSound) { SoundsView(model: model) }
+        .sheet(isPresented: $model.browsing, onDismiss: { model.leftOfficial() }) { OfficialView(model: model) }
         .sheet(item: $model.editing, onDismiss: { model.takeKeys() }) { EditView(model: model, row: $0) }
         .confirmDelete($model.confirmDelete, model) { model.delete($0) }
     }

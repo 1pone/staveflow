@@ -14,7 +14,8 @@ const [soundName, soundSize] = readFileSync(`${assets}sounds.tsv`, 'utf8').split
 const sound = join(temp, soundName)
 copyFileSync(piano, sound)
 truncateSync(sound, Number(soundSize))
-const b = await launch({ extra: { [`sounds/${soundName}`]: sound } })
+const official = 'https://1pone.github.io/staveflow-scores/'
+const b = await launch({ extra: { [`sounds/${soundName}`]: sound }, known: official })
 const id = (n) => `[data-id="${n}"]`
 
 /** Opens the app and waits for the piano sound. */
@@ -361,6 +362,61 @@ const tests = {
     await p.getByText('Folder deleted').waitFor()
     assert.deepEqual([(await state(p)).pieces.length, (await list()).length], [6, 7])
     await other.waitForFunction(() => window.staveflow.model.state.folders.join() === 'Bach')
+    await c.close()
+  },
+
+  async 'official library: search, download, open, offline'() {
+    // A service worker would fetch past the routes
+    const c = await b.browser.newContext({ locale: 'en-US', serviceWorkers: 'block' })
+    const p = await b.page({}, c)
+    const score = readFileSync(`${scores}minuet-in-g.mxl`), nocturne = 'scores/chopin/nocturnes/op-09-no-2.mxl'
+    const row = (path, title, zh, composer, composerZh) => [path, score.length, title, zh, composer, composerZh,
+      'Collection', '作品集', 4, 'Nickname', 'CC BY 4.0', 'Somebody', 'https://example.org'].join('\t')
+    const index = `# test
+path\tbytes\ttitle\ttitle_zh\tcomposer\tcomposer_zh\tcollection\tcollection_zh\tlevel\taliases\tlicense\tcredit\tsource
+${row(nocturne, 'Nocturne, Op. 9 No. 2', '夜曲 Op. 9 No. 2', 'Frédéric Chopin', '肖邦')}
+${row('scores/bach/suites/one.mxl', 'Suite, Op. 2 No. 9', '组曲', 'Bach', '巴赫')}
+`
+    // What the other server answers for the list and for a piece
+    const answer = { list: index, piece: 'short' }
+    let fetched = 0
+    await p.route(`${official}**`, (r) => {
+      const list = r.request().url().endsWith('index.tsv')
+      if (!list) fetched++
+      return r.fulfill({ body: list ? answer.list : answer.piece, headers: { 'access-control-allow-origin': '*' } })
+    })
+    await start(p)
+    const dialog = p.getByRole('dialog'), list = () => p.locator('.official li b').allTextContents()
+    await p.getByRole('button', { name: 'Official library' }).click()
+    await dialog.getByText('CC BY 4.0 · Somebody').first().waitFor()
+    assert.deepEqual(await list(), ['Suite, Op. 2 No. 9', 'Nocturne, Op. 9 No. 2'])
+    for (const q of ['op9 no2', '9 2', 'FREDERIC', '肖邦 夜曲']) {
+      await p.locator(id('official-search')).fill(q)
+      assert.deepEqual(await list(), ['Nocturne, Op. 9 No. 2'], q)
+    }
+    // A broken download leaves nothing behind
+    await p.keyboard.press('Enter')
+    await dialog.getByText('the download is damaged').waitFor()
+    assert.equal((await state(p)).pieces.length, 5)
+    answer.piece = score
+    await p.keyboard.press('Enter')
+    await dialog.getByText('Downloaded “Nocturne').waitFor()
+    await dialog.getByText('In your library').waitFor()
+    assert.equal(fetched, 2)
+    await p.keyboard.press('Enter')
+    assert.deepEqual([(await state(p)).screen, (await state(p)).play.title], ['play', 'Nocturne, Op. 9 No. 2'])
+    await p.locator(id('back')).click()
+    assert.equal((await state(p)).folder, 'Frédéric Chopin')
+
+    // Kept for the next visit, as is the list
+    answer.list = '<html>'
+    await p.reload()
+    await p.waitForFunction(() => window.staveflow?.model.state.pieces.length === 6)
+    await p.keyboard.press('o')
+    await dialog.getByText('This is the list from last time').waitFor()
+    assert.equal((await list()).length, 2)
+    await p.locator(id(nocturne)).click()
+    assert.deepEqual([(await state(p)).screen, fetched], ['play', 2])
     await c.close()
   },
 

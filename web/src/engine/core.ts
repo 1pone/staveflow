@@ -68,6 +68,22 @@ export interface Item {
   folder: string
 }
 
+/** A piece of the official library. */
+export interface OfficialPiece {
+  /** Identifies it, also in a newer list. */
+  path: string
+  url: string
+  title: string
+  composer: string
+  collection: string
+  license: string
+  credit: string
+  level: number
+  bytes: number
+  /** Index in the library of the user, or -1. */
+  piece: number
+}
+
 const text = new TextDecoder()
 const utf8 = new TextEncoder()
 
@@ -183,6 +199,43 @@ export class Core {
     return this.text()
   }
   setNotes(notes: string) { this.arrange(5, 0, 0, notes) }
+
+  // ---- Official library ----
+
+  /** Address of the list. */
+  officialUrl(): string {
+    this.f.web_official_url(this.web)
+    return this.text()
+  }
+
+  /** Takes a downloaded list. Throws a message for the user; then the old one stays. */
+  receiveOfficial(data: Uint8Array) {
+    if (this.f.web_official_receive(this.web, ...this.give(data)) < 0) throw new Error(this.text())
+  }
+
+  /** Sorted by composer, in the current language. */
+  official(): OfficialPiece[] {
+    const all: OfficialPiece[] = []
+    for (let v; (v = this.nums(this.f.web_official_item(this.web, all.length), 3));) {
+      const [level, bytes, piece] = v
+      const [path, url, title, composer, collection, license, credit] = this.text().split('\0')
+      all.push({ path, url, title, composer, collection, license, credit, level, bytes, piece })
+    }
+    return all
+  }
+
+  /** For each of the `n` official pieces whether it fits the words. */
+  findOfficial(query: string, n: number): boolean[] {
+    const p = this.f.web_official_find(this.web, ...this.give(utf8.encode(query)))
+    return Array.from(new Uint8Array(this.memory.buffer, p, n), Boolean)
+  }
+
+  /** Puts a downloaded piece into the library. `name` is the one to store it under. Throws a message for the user. */
+  addOfficial(i: number, data: Uint8Array): { index: number; name: string } {
+    const index = this.f.web_official_add(this.web, i, ...this.give(data))
+    if (index < 0) throw new Error(this.text())
+    return { index, name: this.text() }
+  }
 
   // ---- Screens ----
 

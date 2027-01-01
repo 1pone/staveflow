@@ -58,6 +58,11 @@ export const loadScores = async (): Promise<[string, Uint8Array][]> =>
 export const saveScore = scores.put
 export const deleteScore = scores.delete
 
+/** The list of the official library, to browse it without a network. */
+const official = new Files<Uint8Array>('staveflow-official', 'index')
+export const loadIndex = () => official.get('index').catch(() => undefined)
+export const saveIndex = (data: Uint8Array) => official.put('index', data).catch(() => {})
+
 /** Titles, folders and so on that the user changed; the scores themselves stay as they are. */
 export const NOTES = 'staveflow.library'
 export function loadNotes(): string {

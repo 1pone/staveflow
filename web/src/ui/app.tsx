@@ -5,6 +5,7 @@ import type { Stage } from '../render/stage'
 import { Edit } from './edit'
 import { Free } from './free'
 import { Library } from './library'
+import { Official } from './official'
 import { Play } from './play'
 import { Sounds } from './sounds'
 
@@ -54,6 +55,7 @@ export const App = ({ model, stage }: { model: Model; stage: Stage }) => {
         <SoundStatus model={model} />
         <div role="status">{s.toast && <p className={`chip ${s.toast.bad ? 'bad' : 'good'}`}>{s.toast.text}</p>}</div>
       </div>
+      {s.official.open && <Official model={model} />}
       {s.choosingSound && <Sounds model={model} />}
       {s.editing && <Edit model={model} row={s.editing} />}
       {s.confirmDelete && (

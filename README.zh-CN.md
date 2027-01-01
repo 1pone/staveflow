@@ -11,6 +11,7 @@
 *肖邦 C 小调夜曲 Op. 48 No. 1，第 48 小节，iTerm2。*
 
 - **读谱演奏**：内置 5 首乐曲，也可以导入 MIDI 和 MusicXML，谱面、瀑布、琴键与声音同步。
+- **官方曲库**：搜索持续增加的免费乐谱，选中即可下载。
 - **整理曲库**：可以搜索、建文件夹，也可以修改曲名、作曲和难度。
 - **自由演奏**：用 MIDI 键盘或电脑键盘弹奏，弹什么显示什么。
 - **可换音色**：自带立式钢琴，可以下载雅马哈 C5 或施坦威 B 三角钢琴，也可以导入自己的音色库。
@@ -92,12 +93,21 @@ staveflow import *.mxl     # 导入到曲库（也可以导入 .sf2 音色）
 | 回车 | 打开乐曲或文件夹 |
 | / | 搜索曲名、作曲和文件夹名 |
 | e | 编辑乐曲：曲名、作曲、难度（1–5，0 表示没有）和所在文件夹；或给文件夹改名 |
+| o | [官方曲库](#官方曲库) |
 | n | 新建文件夹 |
 | d | 删除乐曲或文件夹 |
 | b | 恢复删掉的内置乐曲 |
 | Esc | 退出搜索或文件夹 |
 
 编辑不会改动乐谱文件。删除文件夹时，里面的乐曲会回到首页。文件夹和修改内容保存在 `scores` 旁边的 `library.tsv` 里。
+
+### 官方曲库
+
+在曲库里按 `o` 浏览[官方曲库](https://github.com/1pone/staveflow-scores)：都是允许任何人使用和分享的乐谱，按作曲家排列。直接输入就能搜索曲名、作曲家、作品集和俗称，中英文都可以，不分大小写和重音符号；作品号随便怎么写，`op9 no2` 和 `9 2` 都能找到 Op. 9 No. 2。
+
+↑ ↓ 选择，回车下载。下载的乐曲放在与作曲家同名的文件夹里，再按回车就能打开。离开这一页会停止下载。选中乐谱的许可证和署名显示在下方。
+
+上次的列表保存在 `scores` 旁边的 `official.tsv` 里，没有网络时也能浏览。下载需要 `curl`，macOS 自带。
 
 ### 导入
 
@@ -159,6 +169,7 @@ echo "$TERM_PROGRAM $TERM_PROGRAM_VERSION | tmux=$TMUX | ssh=$SSH_CONNECTION"
 | `src/keys.rs` | 键盘布局、瀑布、琴键 |
 | `src/audio.rs` | 合成器与音序器（在音频回调里走时钟） |
 | `src/library.rs` `src/shelf.rs` | 曲库：乐谱、文件夹、修改内容和搜索 |
+| `src/official.rs` `src/fetch.rs` | 官方曲库：列表和搜索；终端版的下载 |
 | `src/sounds.rs` `assets/sounds.tsv` | 钢琴音色：存放，以及可下载的列表 |
 | `src/midi_in.rs` | MIDI 键盘 |
 | `src/gfx.rs` | 终端图片输出 |
@@ -177,6 +188,8 @@ iOS 版在 [`ios/`](ios/README.zh-CN.md#构建)，网页版在 [`web/`](web/READ
 修改 `Cargo.toml` 里的 `version`，在 `ios/core` 和 `web/core` 里也运行 `cargo update -p staveflow --offline`，提交后再推送对应的标签，例如 `v0.1.1`。GitHub Actions 会在两种架构的 Mac 上跑测试、编译，然后发布。iOS 安装包需要用 `ios/build.sh` 和 `packaging/ios/build-deb.sh` 手动构建。网页版的相关改动推送到 `main` 后会自动发布。
 
 供下载的音色放在名为 `sounds-1` 的 Release 里，网页版的流水线会把它们复制到 `https://1pone.github.io/staveflow/sounds/`，三个版本都从那里下载。要增加音色，把文件传到这个 Release，再在 `assets/sounds.tsv` 里加一行；更新已有音色时要换文件名。两个文件都由 `tools/make-sounds.py` 从原始录音生成。设置 `STAVEFLOW_SOUNDS_URL` 可以改用别的下载地址。
+
+官方曲库是另一个仓库 [staveflow-scores](https://github.com/1pone/staveflow-scores)，发布在 `https://1pone.github.io/staveflow-scores/`。那里增加乐谱后，不用更新 Staveflow 就能看到。设置 `STAVEFLOW_SCORES_URL` 可以改用别的地址；网页版在构建时读取它。
 
 ## 素材来源
 

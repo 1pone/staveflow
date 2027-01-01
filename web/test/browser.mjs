@@ -2,7 +2,8 @@
 import { chromium } from 'playwright-core'
 import { serve } from '../scripts/serve.mjs'
 
-export async function launch({ headless = true, extra } = {}) {
+/** `known` is another server that the tests answer for. */
+export async function launch({ headless = true, extra, known } = {}) {
   // Below the root, as on GitHub Pages
   const server = await serve(0, '/some/folder/', extra)
   const browser = await chromium.launch({
@@ -21,6 +22,7 @@ export async function launch({ headless = true, extra } = {}) {
       p.on('pageerror', (e) => problems.push(`${e}`))
       p.on('console', (m) => m.type() === 'error' && problems.push(m.text()))
       p.on('request', (r) => {
+        if (known && r.url().startsWith(known)) return
         if (!r.url().startsWith(server.url) && !/^(blob|data):/.test(r.url())) outside.push(r.url())
       })
       return p

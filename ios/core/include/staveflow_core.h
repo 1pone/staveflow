@@ -139,6 +139,31 @@ bool sf_folder_remove(SFApp *app, size_t index, char **error);
 // Names of the files that could not be read, or NULL.
 char *sf_library_broken(const SFApp *app);
 
+// ---- Official library ----
+// Free scores to browse and download. The list is an index that the app downloads from
+// sf_official_url and hands over with sf_official_receive; the last one is kept in `home`.
+
+typedef struct {
+    const char *title, *composer, *collection; // in the current language; all strings are
+    const char *license, *credit;              // valid until the next call of sf_official_item
+    const char *path;                          // identifies the piece, also in a newer list
+    const char *url;
+    uint64_t bytes;
+    uint8_t level;  // 1...5, 0 if unknown
+    int64_t piece;  // index in the library, or -1 if it is not there
+} SFOfficial;
+
+char *sf_official_url(void); // of the index
+// Reads a downloaded index and deletes the file. If it is damaged the old list stays.
+bool sf_official_receive(SFApp *app, const char *path, char **error);
+size_t sf_official_count(const SFApp *app);
+bool sf_official_item(SFApp *app, size_t index, SFOfficial *out); // sorted by composer
+// Whether every word of `query` fits, in either language. "op9 no2" and "9 2" find Op. 9 No. 2.
+bool sf_official_matches(const SFApp *app, size_t index, const char *query);
+// Adds a downloaded piece to the library, in the folder of its composer, and deletes the file.
+// A file of the wrong size is refused. Returns the index in the library, or -1 and a message.
+int64_t sf_official_install(SFApp *app, size_t index, const char *path, char **error);
+
 // ---- Sounds ----
 // One piano sound is built in, others are downloaded when chosen or imported by the user.
 // To change: get the file onto the device (sf_sound_install for a download), load it with

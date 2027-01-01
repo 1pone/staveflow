@@ -1,11 +1,12 @@
 import { AudioOutput, now, type Sound } from './engine/audio'
-import { Core, type FreeState, type Item, type PlayState } from './engine/core'
+import { download } from './download'
+import { Core, type FreeState, type Item, type OfficialPiece, type PlayState } from './engine/core'
 import { setLanguage, startLanguage, tr } from './lang'
 import { MidiInput, type MidiState } from './midi'
 import {
   chosenSound, deleteSound, downloadSound, listSounds, readSound, rememberSound, storeSound, type Sound as PianoSound,
 } from './sounds'
-import { deleteScore, loadNotes, loadScores, NOTES, saveNotes, saveScore } from './storage'
+import { deleteScore, loadIndex, loadNotes, loadScores, NOTES, saveIndex, saveNotes, saveScore } from './storage'
 
 /** What the controls show while a score plays; only replaced when something changes. */
 export interface PlayInfo {
@@ -62,6 +63,21 @@ export interface State {
   /** The window to choose a sound is open. */
   choosingSound: boolean
   confirmDeleteSound: string | null
+  official: Browse
+}
+
+/** The window of the official library. */
+export interface Browse {
+  open: boolean
+  list: OfficialPiece[]
+  query: string
+  /** Index in `foundOfficial`. */
+  selected: number
+  loading: boolean
+  /** Why the list could not be updated. */
+  problem: string | null
+  /** On its way: downloaded so far (0...1). */
+  job: { path: string; done: number } | null
 }
 
 /** A line of the library: indices of `folders` or `pieces`. */
@@ -95,6 +111,8 @@ export class Model {
   private typing = new Map<string, number>()
   private toastTimer = 0
   private download?: AbortController
+  private officialList?: AbortController
+  private officialPiece?: AbortController
   private wakeLock?: Promise<WakeLockSentinel | undefined>
 
   constructor(readonly core: Core, wasm: ArrayBuffer) {
@@ -127,6 +145,7 @@ export class Model {
       soundJob: null,
       choosingSound: false,
       confirmDeleteSound: null,
+      official: { open: false, list: [], query: '', selected: 0, loading: false, problem: null, job: null },
     }
     this.audio.onHeard = (host, r) => core.heard(host, r)
     this.audio.onSound = (sound) => {
@@ -383,6 +402,106 @@ export class Model {
     this.listSounds()
     if (saved) this.say(tr('Language: English', '界面语言：中文'))
     else this.say(tr('Could not save the language setting', '语言设置保存失败'), true)
+  }
+
+  // ---- Official library ----
+
+  private browse(change: Partial<Browse>) {
+    this.set({ official: { ...this.state.official, ...change } })
+  }
+
+  /** Closing stops what is still on its way. */
+  showOfficial(open: boolean) {
+    if (open === this.state.official.open) return
+    this.browse({ open })
+    if (open) {
+      this.listOfficial()
+      this.loadOfficial()
+    } else {
+      this.officialList?.abort()
+      this.officialPiece?.abort()
+    }
+  }
+
+  /** Reads the list again; the same piece stays selected. */
+  private listOfficial() {
+    const path = this.foundOfficial()[this.state.official.selected]?.path
+    this.browse({ list: this.core.official() })
+    this.browse({ selected: Math.max(this.foundOfficial().findIndex((p) => p.path === path), 0) })
+  }
+
+  /** Shows the list of the last time until the new one is there. */
+  async loadOfficial() {
+    const stop = this.officialList = new AbortController()
+    this.browse({ loading: true, problem: null })
+    try {
+      if (!this.state.official.list.length) {
+        const old = await loadIndex()
+        try {
+          if (old) this.core.receiveOfficial(old)
+          this.listOfficial()
+        } catch { /* the new one will do */ }
+      }
+      const blob = await download(this.core.officialUrl(), stop.signal, { cache: 'no-cache' })
+      const data = new Uint8Array(await blob.arrayBuffer())
+      this.core.receiveOfficial(data)
+      this.listOfficial()
+      saveIndex(data)
+    } catch (e) {
+      if (!stop.signal.aborted) this.browse({ problem: (e as Error).message })
+    }
+    if (this.officialList === stop) this.browse({ loading: false })
+  }
+
+  foundOfficial(): OfficialPiece[] {
+    const { list, query } = this.state.official
+    if (!query.trim()) return list
+    const fits = this.core.findOfficial(query, list.length)
+    return list.filter((_, i) => fits[i])
+  }
+
+  searchOfficial(query: string) {
+    this.browse({ query, selected: 0 })
+  }
+
+  selectOfficial(selected: number) {
+    this.browse({ selected })
+  }
+
+  /** Opens it if it is in the library, otherwise downloads it, or stops doing so. */
+  async takeOfficial(p: OfficialPiece) {
+    if (p.piece >= 0) {
+      this.showOfficial(false)
+      this.reveal(p.piece)
+      return this.open(p.piece)
+    }
+    const { path } = p, { job } = this.state.official
+    if (job?.path === path) return this.officialPiece?.abort()
+    if (job) return this.say(tr('Another piece is still downloading', '另一首还在下载，请稍候'), true)
+    const stop = this.officialPiece = new AbortController()
+    this.browse({ job: { path, done: 0 } })
+    try {
+      const blob = await download(p.url, stop.signal, {
+        bytes: p.bytes, cache: 'no-cache', progress: (done) => this.browse({ job: { path, done } }),
+      })
+      const data = new Uint8Array(await blob.arrayBuffer())
+      if (stop.signal.aborted) throw new Error()
+      // The list may have changed meanwhile
+      const i = this.state.official.list.findIndex((x) => x.path === path)
+      let r = { index: 0, name: '' }
+      const why = this.arrange(() => { r = this.core.addOfficial(i, data) })
+      if (why) throw new Error(why)
+      this.reveal(r.index)
+      const t = this.state.pieces[r.index].title
+      this.say(tr(`Downloaded “${t}”. Choose it again to play`, `已下载《${t}》，再选一次开始演奏`))
+      await saveScore(r.name, data).catch(() => this.say(tr('Downloaded, but this browser could not save it for the next visit',
+        '已下载，但浏览器没能保存，关闭页面后会丢失'), true))
+    } catch (e) {
+      if (stop.signal.aborted) this.say(tr('Download stopped', '已停止下载'))
+      else this.say(tr('Download failed: ', '下载失败：') + (e as Error).message, true)
+    }
+    this.browse({ job: null })
+    this.listOfficial()
   }
 
   // ---- Piano sound ----
@@ -710,6 +829,7 @@ export class Model {
       case 'e': if (rows[i]) this.edit(rows[i]); break
       case 'n': this.newFolder(); break
       case 'f': this.openFree(); break
+      case 'o': this.showOfficial(true); break
       case 'i': this.pickFiles(); break
       case 'd': case 'backspace': this.askDelete(rows[i]); break
       case 's': this.showSounds(true); break

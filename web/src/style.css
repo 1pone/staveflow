@@ -269,6 +269,23 @@ h2 { font-size: 17px; font-weight: 600; }
 .sounds .bad { color: var(--bad); }
 .sounds footer { display: flex; justify-content: space-between; padding: 0 12px; }
 
+.official { width: 640px; height: 760px; }
+.official:focus-visible { outline: none; }
+.official .inside { height: 100%; }
+.official header { display: flex; align-items: center; gap: 4px; padding: 0 12px 0 0; }
+.official .search { flex: none; margin: 0 12px; background: var(--back); }
+.official ul { flex: 1; }
+.official ul:empty { flex: 0; }
+.official .empty { flex: 1; padding: 32px 24px; font-size: 17px; }
+.official .group { padding: 14px 12px 6px; color: var(--accent); }
+.official h3 { font-size: 15px; font-weight: 600; }
+.choose .size { color: var(--faint); }
+.official small { display: flex; gap: 10px; }
+.official .level { flex: none; margin-top: 5px; }
+.official small span { color: inherit; font-size: 13px; }
+.official small span:last-child { overflow: hidden; text-overflow: ellipsis; }
+.official .bad { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+
 .edit { width: 400px; max-width: calc(100vw - 24px); max-height: calc(100dvh - 24px); margin: auto; padding: 20px; border-radius: 14px; }
 .edit::backdrop { background: rgb(0 0 0 / .45); }
 .edit form { display: flex; flex-direction: column; gap: 14px; }

@@ -525,3 +525,69 @@ fn sounds_are_listed_changed_and_remembered() {
         sf_voice_free(null_mut());
     }
 }
+
+#[test]
+fn official_pieces_are_listed_found_and_installed() {
+    let mut t = T::new("official");
+    let c = |s: &str| CString::new(s).unwrap();
+    let str = |p| unsafe { CStr::from_ptr(p) }.to_str().unwrap().to_string();
+    let item = |app, i| unsafe {
+        let mut s: SFOfficial = std::mem::zeroed();
+        assert!(sf_official_item(app, i, &mut s));
+        s
+    };
+    let score = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/scores/minuet-in-g.mxl");
+    let bytes = std::fs::read(score).unwrap();
+    let index = format!(
+        "path\tbytes\ttitle\tcomposer\tcollection\tlevel\tlicense\tcredit\n\
+         scores/chopin/nocturnes/op-09-no-2.mxl\t{}\tNocturne, Op. 9 No. 2\tFrédéric Chopin\tNocturnes\t4\tCC BY 4.0\tSomeone\n",
+        bytes.len()
+    );
+    std::fs::create_dir_all(&t.home).unwrap();
+    let file = t.home.join("tmp");
+    let give = |b: &[u8]| {
+        std::fs::write(&file, b).unwrap();
+        c(file.to_str().unwrap())
+    };
+    let mut err = null_mut();
+    unsafe {
+        let url = sf_official_url();
+        assert!(str(url).ends_with("/index.tsv"));
+        sf_string_free(url);
+        assert_eq!(sf_official_count(t.app), 0);
+        assert!(sf_official_receive(
+            t.app,
+            give(index.as_bytes()).as_ptr(),
+            &mut err
+        ));
+    }
+    t.close();
+    t.open();
+    unsafe {
+        assert_eq!(sf_official_count(t.app), 1, "上次的列表还在");
+        let i = item(t.app, 0);
+        assert_eq!((i.level, i.piece, i.bytes), (4, -1, bytes.len() as u64));
+        assert!(str(i.url).ends_with(&str(i.path)) && str(i.license) == "CC BY 4.0");
+        assert!(sf_official_matches(t.app, 0, c("frederic 9-2").as_ptr()));
+        assert!(!sf_official_matches(t.app, 0, c("2 9").as_ptr()));
+        for f in [
+            &(|e| sf_official_install(t.app, 0, give(&bytes[1..]).as_ptr(), e) == -1)
+                as &dyn Fn(_) -> bool,
+            &|e| sf_official_install(t.app, 9, give(&bytes).as_ptr(), e) == -1,
+            &|e| sf_official_install(t.app, 0, null(), e) == -1,
+            &|e| !sf_official_receive(t.app, give(b"<html>").as_ptr(), e),
+            &|e| !sf_official_receive(null_mut(), give(b"").as_ptr(), e),
+        ] {
+            err = null_mut();
+            assert!(f(&mut err) && !err.is_null());
+            sf_string_free(err);
+        }
+        err = null_mut();
+        let p = sf_official_install(t.app, 0, give(&bytes).as_ptr(), &mut err);
+        assert!(p == 5 && err.is_null() && !file.exists());
+        assert_eq!(item(t.app, 0).piece, 5);
+        assert_eq!(str(sf_folder_name(t.app, 0)), "Frédéric Chopin");
+        assert!(sf_open(t.app, 5));
+        assert!(!sf_official_item(t.app, 9, null_mut()) && sf_official_count(null()) == 0);
+    }
+}

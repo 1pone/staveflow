@@ -10,13 +10,13 @@ const Action = ({ icon, label, text, onClick }: { icon: IconName; label: string;
   </button>
 )
 
-const Level = ({ n }: { n: number }) => n > 0
+export const Level = ({ n }: { n: number }) => n > 0
   ? <span className="level" role="img" aria-label={tr(`Level ${n} of 5`, `难度 ${n}，共 5 级`)}>
       {[1, 2, 3, 4, 5].map((i) => <i key={i} className={i <= n ? 'full' : ''} />)}
     </span>
   : <span className="level">—</span>
 
-const count = (n: number) => (n === 1 ? tr('1 piece', '1 首') : tr(`${n} pieces`, `${n} 首`))
+export const count = (n: number) => (n === 1 ? tr('1 piece', '1 首') : tr(`${n} pieces`, `${n} 首`))
 
 export const Library = ({ model, width }: { model: Model; width: number }) => {
   const { pieces, folders, folder, query, selected } = model.state
@@ -97,6 +97,7 @@ export const Library = ({ model, width }: { model: Model; width: number }) => {
             <button aria-label={tr('Clear', '清空')} onClick={() => model.search('')}><Icon name="close" size={16} /></button>
           )}
         </label>
+        <Action icon="books" label={tr('Official library', '官方曲库')} text={wide} onClick={() => model.showOfficial(true)} />
         <Action icon="newFolder" label={tr('New folder', '新建文件夹')} text={wide} onClick={() => model.newFolder()} />
       </div>
       {folder !== null && !searching && (

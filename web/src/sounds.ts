@@ -2,6 +2,7 @@
 // user. They are kept in this browser (IndexedDB) under their file name.
 
 import catalogue from '../../assets/sounds.tsv?raw'
+import { download } from './download'
 import { tr } from './lang'
 import { Files } from './storage'
 
@@ -83,22 +84,7 @@ async function equal(a: Blob, b: Blob): Promise<boolean> {
 }
 
 /** `progress` gets 0...1. */
-export async function downloadSound(s: Sound, stop: AbortSignal, progress: (done: number) => void): Promise<Blob> {
-  const r = await fetch(new URL(`sounds/${s.file}`, document.baseURI), { signal: stop })
-  if (!r.ok) throw new Error(`HTTP ${r.status}`)
-  const parts: Uint8Array<ArrayBuffer>[] = []
-  let n = 0
-  for (const reader = r.body!.getReader(); ;) {
-    const { done, value } = await reader.read()
-    if (done) break
-    parts.push(value as Uint8Array<ArrayBuffer>)
-    n += value.length
-    progress(Math.min(n / s.bytes, 1))
-  }
-  if (n !== s.bytes) {
-    throw new Error(tr(`the download is damaged (${n} of ${s.bytes} bytes)`, `下载的文件不完整（${n} / ${s.bytes} 字节）`))
-  }
-  return new Blob(parts)
-}
+export const downloadSound = (s: Sound, stop: AbortSignal, progress: (done: number) => void) =>
+  download(new URL(`sounds/${s.file}`, document.baseURI), stop, { bytes: s.bytes, progress })
 
 export const megabytes = (n: number) => `${Math.max(Math.round(n / 1e6), 1)} MB`

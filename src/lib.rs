@@ -5,6 +5,8 @@ pub mod audio;
 pub mod bench;
 pub mod engrave;
 #[cfg(feature = "terminal")]
+mod fetch;
+#[cfg(feature = "terminal")]
 pub mod gfx;
 pub mod import_midi;
 pub mod import_xml;
@@ -13,6 +15,7 @@ pub mod keys;
 pub mod lang;
 pub mod library;
 pub mod midi_in;
+pub mod official;
 pub mod score;
 pub mod shelf;
 pub mod sounds;

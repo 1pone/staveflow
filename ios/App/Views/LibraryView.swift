@@ -24,6 +24,7 @@ struct LibraryView: View {
                 }
                 HStack(spacing: narrow ? 4 : 12) {
                     search
+                    action("books.vertical", tr("Official library", "官方曲库"), text: wide) { model.openOfficial() }
                     action("folder.badge.plus", tr("New folder", "新建文件夹"), text: wide) { model.newFolder() }
                 }
                 .padding(.horizontal, narrow ? 12 : 20).padding(.vertical, 10)
@@ -112,8 +113,6 @@ struct LibraryView: View {
             : tr("The library is empty.", "曲库是空的。"))
             .foregroundColor(.faint).multilineTextAlignment(.center).padding(24)
     }
-
-    private func count(_ n: Int) -> String { n == 1 ? tr("1 piece", "1 首") : tr("\(n) pieces", "\(n) 首") }
 
     private func action(_ symbol: String, _ label: String, text: Bool, _ f: @escaping () -> Void) -> some View {
         Button(action: f) {
@@ -205,7 +204,7 @@ struct LibraryView: View {
         let place = model.filtering ? p.folder.map { model.folders[$0] } : nil
         if wide {
             columns(Text(p.title).fontWeight(.medium), Text(p.composer).foregroundColor(.faint),
-                    level(p), Text(mmss(p.seconds)).monospacedDigit().foregroundColor(.faint),
+                    Level(n: p.level), Text(mmss(p.seconds)).monospacedDigit().foregroundColor(.faint),
                     Text(model.filtering ? place ?? "" : p.imported ? tr("Imported", "导入") : tr("Built-in", "内置"))
                         .font(.footnote).foregroundColor(.faint))
         } else {
@@ -214,7 +213,7 @@ struct LibraryView: View {
                 HStack(spacing: 10) {
                     if !p.composer.isEmpty { Text(p.composer) }
                     Text(mmss(p.seconds)).monospacedDigit()
-                    level(p)
+                    Level(n: p.level)
                     if let place { Label(place, systemImage: "folder").labelStyle(.titleAndIcon) }
                 }
                 .font(.footnote).foregroundColor(.faint).lineLimit(1)
@@ -222,16 +221,22 @@ struct LibraryView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
+}
 
-    @ViewBuilder private func level(_ p: Piece) -> some View {
-        if p.level > 0 {
+func count(_ n: Int) -> String { n == 1 ? tr("1 piece", "1 首") : tr("\(n) pieces", "\(n) 首") }
+
+struct Level: View {
+    var n: Int
+
+    var body: some View {
+        if n > 0 {
             HStack(spacing: 3) {
                 ForEach(1...5, id: \.self) { i in
-                    Circle().fill(i <= p.level ? Color.accent : Color.line).frame(width: 7, height: 7)
+                    Circle().fill(i <= n ? Color.accent : Color.line).frame(width: 7, height: 7)
                 }
             }
             .accessibilityElement()
-            .accessibilityLabel(tr("Level \(p.level) of 5", "难度 \(p.level)，共 5 级"))
+            .accessibilityLabel(tr("Level \(n) of 5", "难度 \(n)，共 5 级"))
         } else {
             Text("—").foregroundColor(.faint)
         }
@@ -295,7 +300,7 @@ private struct SearchField: UIViewRepresentable {
     }
 }
 
-private extension View {
+extension View {
     /// A row of the list without its usual look.
     func bare() -> some View { listRowBackground(Color.clear).listRowSeparator(.hidden) }
 
