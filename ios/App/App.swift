@@ -55,7 +55,8 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     func sceneWillResignActive(_ scene: UIScene) { try? Self.model.get().releaseAll() }
 }
 
-/// For screenshots and measurements: -open <n>, -free, -seek <s>, -play, -perf, -sounds, -official, -lang en|zh, -folded yes|no.
+/// For screenshots and measurements: -open <n>, -free, -seek <s>, -play, -perf, -sounds, -official, -lang en|zh, -folded yes|no,
+/// -read page|scroll, -zoom <n>.
 enum LaunchOptions {
     static func apply(to m: AppModel) {
         let a = ProcessInfo.processInfo.arguments
@@ -68,6 +69,11 @@ enum LaunchOptions {
         guard let i = value("-open").flatMap(Int.init) else { return }
         m.open(i)
         if let s = value("-seek").flatMap(Double.init) { m.scrub(to: s) }
+        if let r = value("-read") {
+            m.setPaged(r == "page")
+            m.setZoom(value("-zoom").flatMap(Double.init) ?? 1)
+            m.openReader()
+        }
         if a.contains("-play") { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { m.setPlaying(true) } }
     }
 }
@@ -155,7 +161,7 @@ final class RootController: UIHostingController<RootView>, UIDocumentPickerDeleg
 
     /// Physical keys rather than characters, so that the input method does not matter. Those in
     /// `special` arrive as commands, and are left out here so that they do not count twice.
-    static func key(_ code: UIKeyboardHIDUsage) -> AppModel.Key? {
+    static func key(_ code: UIKeyboardHIDUsage, shift: Bool = false) -> AppModel.Key? {
         let c = code.rawValue
         switch c {
         case 0x04...0x1D: return .char(Character(UnicodeScalar(UInt8(0x61 + c - 0x04)))) // a-z
@@ -169,8 +175,8 @@ final class RootController: UIHostingController<RootView>, UIDocumentPickerDeleg
         case 0x2F: return .char("[")
         case 0x30: return .char("]")
         case 0x33: return .char(";")
-        case 0x36: return .char(",")
-        case 0x37: return .char(".")
+        case 0x36: return .char(shift ? "<" : ",")
+        case 0x37: return .char(shift ? ">" : ".")
         case 0x38: return .char("/")
         default: return nil
         }
@@ -180,7 +186,7 @@ final class RootController: UIHostingController<RootView>, UIDocumentPickerDeleg
         var rest = presses
         for p in presses {
             guard let k = p.key, k.modifierFlags.isDisjoint(with: [.command, .control, .alternate]),
-                  presentedViewController == nil, !model.searching, let key = Self.key(k.keyCode),
+                  presentedViewController == nil, !model.searching, let key = Self.key(k.keyCode, shift: k.modifierFlags.contains(.shift)),
                   model.keyDown(key, code: k.keyCode.rawValue)
             else { continue }
             rest.remove(p)

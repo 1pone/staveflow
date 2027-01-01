@@ -11,6 +11,7 @@ A piano score player for the terminal, iOS and the browser: a scrolling staff on
 *Chopin, Nocturne in C minor, Op. 48 No. 1, measure 48, in iTerm2.*
 
 - **Score playback**: 5 built-in pieces, plus your own MIDI and MusicXML files.
+- **Full-screen score**: fill the screen with the staff and read it by the page or as a scroll.
 - **Official library**: search a growing collection of free scores and download the ones you want.
 - **Your own library**: search it, sort pieces into folders, and change titles, composers and levels.
 - **Free play**: play on a MIDI or computer keyboard and see every note as you play it.
@@ -75,9 +76,33 @@ The right hand is blue and the left hand is orange.
 | [ ] | Show more / less time in the waterfall |
 | - = | Volume |
 | g | Switch between image and text rendering (staff and waterfall) |
+| f | [Read the score full screen](#full-screen-score) |
 | Esc | Back to the library |
 
 You can play along on a MIDI keyboard during playback. The keys you press are shown in green.
+
+### Full-screen score
+
+Press `f` on the playback screen to fill the window with the staff, broken into lines like printed music. There are two ways to read; `v` switches between them, and the choice is remembered.
+
+- **Pages**: the cursor goes through the page line by line, then the page turns.
+- **Scrolling**: the line that is played stays at the same height, and the music moves up by one line at its end.
+
+| Key | Action |
+|---|---|
+| Space | Play / pause |
+| ← → or PgUp / PgDn | Turn the page, or scroll by a screen |
+| ↑ ↓ | Turn the page, or scroll by a line |
+| Enter | Back to the cursor |
+| v | Switch between pages and scrolling |
+| [ ] | Smaller / larger staff |
+| , . | Previous / next measure |
+| < > | Slower / faster |
+| f or Esc | Leave the full screen |
+
+Home, `1`, `2`, `l`, `m`, `-` and `=` work as before. If you look elsewhere while the piece plays, the score stays where you put it until you press Enter. With the mouse, click a note to go there, click the left or right edge to turn the page, and drag or use the wheel to scroll.
+
+This needs a terminal that shows images; see [Terminal support](#terminal-support).
 
 ### Free play
 
@@ -166,6 +191,7 @@ If your terminal does support images but was not detected, run `staveflow --grap
 | `src/score.rs` | Score model, repeats, accidentals, tempo map |
 | `src/import_xml.rs` `src/import_midi.rs` | Importers |
 | `src/engrave.rs` | Staff layout and drawing |
+| `src/sheet.rs` `src/reader.rs` | Full-screen score: line breaks; pages, scrolling and the cursor |
 | `src/keys.rs` | Keyboard layout, waterfall, piano keys |
 | `src/audio.rs` | Synthesizer and sequencer (clocked by the audio callback) |
 | `src/library.rs` `src/shelf.rs` | Library: scores, folders, edits and search |

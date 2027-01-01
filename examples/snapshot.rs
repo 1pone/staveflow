@@ -1,6 +1,7 @@
 //! 开发用：不开终端，直接把谱面渲染成 PNG、把声音渲染成 WAV。
 //! cargo run --release --example snapshot -- <乐谱|序号> <输出前缀> [秒...]
-use staveflow::{audio, engrave::*, library::*, score::*};
+//! W、H 是画面大小；READ=page 或 scroll 画全屏读谱，SP 是线间距的像素数。
+use staveflow::{audio, engrave::*, library::*, reader::Reader, score::*};
 use std::{
     io::Write,
     sync::{Arc, mpsc::channel},
@@ -38,9 +39,24 @@ fn main() -> anyhow::Result<()> {
             .unwrap_or(d)
     };
     for s in a[2..].iter().filter_map(|s| s.parse::<f64>().ok()) {
-        let mut pm = tiny_skia::Pixmap::new(size("W", 1800), size("H", 380)).unwrap();
+        let (w, h) = (size("W", 1800), size("H", 380));
+        let mut pm = tiny_skia::Pixmap::new(w, h).unwrap();
         let t = std::time::Instant::now();
-        eng.draw(&font, &mut pm, tm.tick(s), 0.3, &th);
+        match std::env::var("READ").as_deref() {
+            Ok(mode) => {
+                let sp = size("SP", 12) as f32;
+                let r = Reader::new(&sc, (w as f32, h as f32), sp, mode == "page", tm.tick(s));
+                println!(
+                    "分成 {} 行 {} 页，{:?}，线间距 {}",
+                    r.sheet.systems.len(),
+                    r.page_count(),
+                    t.elapsed(),
+                    r.sp
+                );
+                r.draw(&font, &mut pm, &th);
+            }
+            Err(_) => eng.draw(&font, &mut pm, tm.tick(s), 0.3, &th),
+        }
         println!("{s}s 绘制 {:?}", t.elapsed());
         pm.save_png(format!("{}-{s}.png", a[1]))?;
     }

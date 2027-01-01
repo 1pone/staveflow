@@ -44,6 +44,13 @@ So far the app has been tested in the iOS 17.5 simulator only, not on a real dev
 
 The piano keys can be played at any time. Notes you play are shown in green.
 
+**Reading the score full screen.** Tap the arrows at the top right of a score to fill the screen with the staff, broken into lines like printed music. There are two ways to read; the button in the strip at the top switches between them, and the choice is remembered.
+
+- **Pages** (book). The cursor goes through the page line by line, then the page turns. Tap the left or right edge or swipe to turn it yourself.
+- **Scrolling** (scroll). The line that is played stays at the same height, and the music moves up by one line at its end. Drag to look elsewhere.
+
+If you look elsewhere while the piece plays, the score stays where you put it; *Back to the cursor* follows the music again. Tap a note to go there. Pinch to change the size. Speed, volume and metronome are under *More*. The screen stays on. Bluetooth pedals that send arrow or page keys turn the pages.
+
 **Free play.** Play on the screen with several fingers, or on a MIDI or computer keyboard. The staff and the waterfall show what you play.
 
 ![Free play, with the letters of a computer keyboard on the piano](../docs/ipad-free-play.png)
@@ -84,4 +91,4 @@ Parsing, engraving, sequencing and synthesis are the Rust code in `../src`. Swif
 | `App/Storage.swift` | Finds the data folder |
 | `App/Views` | SwiftUI controls |
 
-Start the app with `-perf` to log the frame rate and the time per frame; `-open <n> -seek <seconds> -play`, `-free`, `-folded yes|no` and `-lang en|zh` go straight to a screen (see `LaunchOptions` in `App/App.swift`).
+Start the app with `-perf` to log the frame rate and the time per frame; `-open <n> -seek <seconds> -read page|scroll -play`, `-free`, `-folded yes|no` and `-lang en|zh` go straight to a screen (see `LaunchOptions` in `App/App.swift`).

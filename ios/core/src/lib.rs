@@ -17,6 +17,7 @@ use staveflow::{
     keys, lang,
     library::Library,
     midi_in::{self, MidiMsg},
+    reader::{self, Reader},
 };
 #[cfg(feature = "native")]
 use staveflow::{official::Official, sounds::Sounds};
@@ -92,6 +93,7 @@ pub struct SFApp {
     volume: i32,
     metro: bool,
     header: Vec<SFPrim>,
+    places: Vec<SFPlace>,
     live: Vec<SFPrim>,
     rising: Vec<SFBlock>,
     #[cfg(feature = "native")]
@@ -146,6 +148,7 @@ impl SFApp {
             volume: 80,
             metro: false,
             header: vec![],
+            places: vec![],
             live: vec![],
             rising: vec![],
             #[cfg(feature = "native")]
@@ -708,7 +711,11 @@ pub unsafe extern "C" fn sf_busy(app: *const SFApp) -> bool {
         false,
         match &app.screen {
             Screen::Library => false,
-            Screen::Play(p) => p.playing || !app.down.is_empty(),
+            Screen::Play(p) => {
+                p.playing
+                    || !app.down.is_empty()
+                    || p.reading.as_ref().is_some_and(|r| r.reader.busy())
+            }
             Screen::Free(f) => !f.notes.is_empty(),
         }
     )
@@ -924,6 +931,149 @@ pub unsafe extern "C" fn sf_set_metronome(app: *mut SFApp, on: bool) {
     with!(app, {
         app.metro = on;
         app.link.send(Cmd::Metronome(on));
+    })
+}
+
+// ---------- 全屏读谱 ----------
+
+macro_rules! reading {
+    ($app:ident, $r:ident, $body:expr) => {
+        player!($app, p, {
+            if let Some($r) = p.reading.as_mut().map(|r| &mut r.reader) {
+                $body
+            }
+        })
+    };
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sf_read_space(width: f32) -> f32 {
+    reader::default_space(width)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sf_read_layout(
+    app: *mut SFApp,
+    width: f32,
+    height: f32,
+    space: f32,
+    paged: bool,
+) -> f32 {
+    with!(app, 0.0, {
+        let Screen::Play(p) = &mut app.screen else {
+            return 0.0;
+        };
+        if !(width >= 1.0 && height >= 1.0 && space > 0.0) {
+            return 0.0;
+        }
+        p.read((width, height), space, paged)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sf_read_close(app: *mut SFApp) {
+    player!(app, p, p.reading = None)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sf_sheet(app: *const SFApp, out: *mut SFSheet) -> bool {
+    view!(app, false, {
+        let Screen::Play(p) = &app.screen else {
+            return false;
+        };
+        let Some(r) = &p.reading else {
+            return false;
+        };
+        let s = SFSheet {
+            prims: r.prims.as_ptr(),
+            prim_count: r.prims.len(),
+            systems: r.systems.as_ptr(),
+            system_count: r.systems.len(),
+        };
+        unsafe { put(out, s) };
+        true
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sf_reading(app: *mut SFApp, out: *mut SFReading) -> bool {
+    with!(app, false, {
+        let Screen::Play(p) = &app.screen else {
+            return false;
+        };
+        let Some(r) = p.reading.as_ref().map(|r| &r.reader) else {
+            return false;
+        };
+        app.places = r
+            .places()
+            .iter()
+            .map(|p| SFPlace {
+                system: p.system as u32,
+                x: p.x,
+                y: p.y,
+            })
+            .collect();
+        let cursor = r.cursor();
+        let (x, top, bottom) = cursor.unwrap_or_default();
+        let s = SFReading {
+            places: app.places.as_ptr(),
+            place_count: app.places.len(),
+            cursor_x: x,
+            cursor_top: top,
+            cursor_bottom: bottom,
+            page: r.page() as u32,
+            page_count: r.page_count() as u32,
+            cursor: cursor.is_some(),
+            following: r.following,
+            paged: r.paged,
+        };
+        unsafe { put(out, s) };
+        true
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sf_read_paged(app: *mut SFApp, paged: bool) {
+    reading!(app, r, r.set_paged(paged))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sf_read_turn(app: *mut SFApp, delta: i32, line: bool) {
+    reading!(app, r, r.turn(delta, line))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sf_read_drag(app: *mut SFApp, dy: f32) {
+    reading!(app, r, r.drag(finite(dy)))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sf_read_release(app: *mut SFApp, speed: f32) {
+    reading!(app, r, r.release(finite(speed)))
+}
+
+fn finite(v: f32) -> f32 {
+    if v.is_finite() { v } else { 0.0 }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sf_read_follow(app: *mut SFApp) {
+    reading!(app, r, Reader::follow(r))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sf_read_tap(app: *mut SFApp, x: f32, y: f32) -> bool {
+    with!(app, false, {
+        let Screen::Play(p) = &mut app.screen else {
+            return false;
+        };
+        let at = p.reading.as_ref().and_then(|r| r.reader.tick_at(x, y));
+        let Some(tick) = at else {
+            return false;
+        };
+        let t = p.tm.sec(tick);
+        p.seek(t);
+        true
     })
 }
 

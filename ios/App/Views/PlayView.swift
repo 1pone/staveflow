@@ -106,6 +106,10 @@ struct PlayView: View {
             Spacer(minLength: 0)
             hand(tr("Left", "左手"), .leftHand, muted: p.muteLeft, icon: !tight) { model.toggleMute(left: true) }
             hand(tr("Right", "右手"), .accent, muted: p.muteRight, icon: !tight) { model.toggleMute(left: false) }
+            IconButton(symbol: "arrow.up.left.and.arrow.down.right", label: tr("Read the score full screen", "全屏读谱"), size: 15) {
+                model.openReader()
+            }
+            .accessibilityIdentifier("read")
         }
         .font(.system(size: 15))
     }
@@ -236,7 +240,7 @@ private struct SmallSheet: ViewModifier {
 }
 
 /// Go to any measure.
-private struct Jump: View {
+struct Jump: View {
     @ObservedObject var model: AppModel
     @State var measure: Double
     var short: Bool

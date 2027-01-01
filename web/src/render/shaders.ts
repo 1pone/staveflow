@@ -56,7 +56,8 @@ void main() {
     int i = int(info.y) * 2;
     vec4 box = texelFetch(glyphs, ivec2(i, 0), 0), at = texelFetch(glyphs, ivec2(i + 1, 0), 0);
     vec2 o = vec2(X(a.x), Y(a.y));
-    float k = sp * a.z;
+    // Only the brace of the full screen score stretches upwards by a.w
+    vec2 k = sp * a.z * vec2(1, a.w > 0.0 ? a.w : 1.0);
     uv = mix(at.xy, at.zw, c);
     gl_Position = clip(mix(o + box.xy * k, o + box.zw * k, c));
     return;

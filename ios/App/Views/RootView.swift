@@ -21,7 +21,7 @@ struct RootView: View {
             Group {
                 switch model.screen {
                 case .library: LibraryView(model: model)
-                case .play: PlayView(model: model)
+                case .play: if model.reading { ReadView(model: model) } else { PlayView(model: model) }
                 case .free: FreeView(model: model)
                 }
             }

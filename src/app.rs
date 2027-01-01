@@ -9,11 +9,14 @@ use crate::lang::{self, tr};
 use crate::library::{self, Library};
 use crate::midi_in::MidiMsg;
 use crate::official::{self, Entry, Official};
+use crate::reader::{self, Reader};
 use crate::score::{Score, TimeMap};
 use crate::sounds::{self, Kind, Sounds};
 use crate::t;
 use anyhow::Result;
-use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use ratatui::{
     Frame,
     buffer::Buffer,
@@ -53,6 +56,9 @@ pub struct Player {
     mute: [bool; 2],
     loop_a: Option<f64>,
     looped: Option<(f64, f64)>,
+    /// 正在全屏读谱
+    reading: bool,
+    reader: Option<Reader>,
 }
 
 impl Player {
@@ -87,6 +93,8 @@ impl Player {
             mute: [false; 2],
             loop_a: None,
             looped: None,
+            reading: false,
+            reader: None,
             score,
         };
         (p, ev)
@@ -94,6 +102,109 @@ impl Player {
 
     fn measure(&self) -> usize {
         self.score.measure_at(self.tm.tick(self.pos + 1e-6) as i64)
+    }
+
+    /// 用户动了播放位置，全屏的谱面跟过去。
+    fn follow(&mut self) {
+        if let Some(r) = &mut self.reader {
+            r.follow();
+        }
+    }
+}
+
+/// 全屏读谱的习惯，存成一行，如「page 1.12」。
+struct Habit {
+    paged: bool,
+    /// 谱面大小，1 是默认大小
+    zoom: f32,
+}
+
+impl Habit {
+    const FILE: &str = "reading";
+
+    fn load() -> Habit {
+        let s = library::home().and_then(|h| Ok(std::fs::read_to_string(h.join(Self::FILE))?));
+        let s = s.unwrap_or_default();
+        let zoom = s.split_whitespace().nth(1).and_then(|z| z.parse().ok());
+        Habit {
+            paged: !s.starts_with("scroll"),
+            zoom: zoom.filter(|z| (0.5..=3.0).contains(z)).unwrap_or(1.0),
+        }
+    }
+
+    fn save(&self) -> Result<()> {
+        let home = library::home()?;
+        std::fs::create_dir_all(&home)?;
+        let mode = if self.paged { "page" } else { "scroll" };
+        Ok(std::fs::write(
+            home.join(Self::FILE),
+            format!("{mode} {}\n", self.zoom),
+        )?)
+    }
+}
+
+/// 全屏读谱的画面。整屏图片很大，横着切成几条，只重发变了的那几条。
+#[derive(Default)]
+struct Bands {
+    /// 占哪一片，每个字符格画成多少像素
+    area: Rect,
+    cell: (u32, u32),
+    /// 谱面是按哪个尺寸和字号排的
+    laid: ((f32, f32), f32),
+    /// 已经在屏幕上的画面
+    shown: Option<Pixmap>,
+    kitty: Vec<Kitty>,
+    /// 等着发送的几条
+    fresh: Vec<(usize, Pixmap)>,
+}
+
+impl Bands {
+    /// 每条几行字
+    const ROWS: u16 = 3;
+
+    fn set(&mut self, pm: Pixmap) {
+        let n = self.area.height.div_ceil(Self::ROWS) as usize;
+        while self.kitty.len() < n {
+            self.kitty
+                .push(Kitty::new(7101 + 10 * self.kitty.len() as u32));
+        }
+        let bytes = pm.width() as usize * 4 * (self.cell.1 * u32::from(Self::ROWS)) as usize;
+        for (i, new) in pm.data().chunks(bytes).enumerate() {
+            let old = self
+                .shown
+                .as_ref()
+                .and_then(|o| o.data().chunks(bytes).nth(i));
+            if old == Some(new) {
+                continue;
+            }
+            let h = (new.len() / 4) as u32 / pm.width();
+            let size = tiny_skia::IntSize::from_wh(pm.width(), h);
+            let band = size.and_then(|s| Pixmap::from_vec(new.to_vec(), s));
+            self.fresh.extend(band.map(|b| (i, b)));
+        }
+        self.shown = Some(pm);
+    }
+
+    fn send(&mut self, out: &mut impl std::io::Write) -> std::io::Result<()> {
+        for (i, pm) in std::mem::take(&mut self.fresh) {
+            let y = self.area.y + i as u16 * Self::ROWS;
+            let height = Self::ROWS.min(self.area.bottom() - y);
+            self.kitty[i].show(
+                out,
+                &pm,
+                Rect {
+                    y,
+                    height,
+                    ..self.area
+                },
+            )?;
+        }
+        Ok(())
+    }
+
+    fn clear(&mut self, out: &mut impl std::io::Write) -> std::io::Result<()> {
+        self.shown = None;
+        self.kitty.iter_mut().try_for_each(|k| k.clear(out))
     }
 }
 
@@ -234,6 +345,13 @@ pub struct App {
     pub mode: Mode,
     pub can_image: bool,
     kitty: [Kitty; 2],
+    habit: Habit,
+    bands: Bands,
+    /// 鼠标按下的那一格，拖动后是 None
+    pressed: Option<(u16, u16)>,
+    /// 按住时所在的行
+    drag: u16,
+    wheeled: Instant,
     volume: i32,
     metro: bool,
     sounds: Sounds,
@@ -336,6 +454,11 @@ impl App {
             mode,
             can_image: mode == Mode::Kitty,
             kitty: [Kitty::new(7001), Kitty::new(7011)],
+            habit: Habit::load(),
+            bands: Bands::default(),
+            pressed: None,
+            drag: 0,
+            wheeled: now,
             volume: 80,
             metro: false,
             sounds,
@@ -920,7 +1043,9 @@ impl App {
             Event::Resize(..) => {
                 self.staff_key = None;
                 self.fall_key = None;
+                self.bands.shown = None;
             }
+            Event::Mouse(m) => self.mouse(m),
             // 窗口失焦后收不到松键，先全部放开
             Event::FocusLost => {
                 for c in self.held.keys().copied().collect::<Vec<_>>() {
@@ -949,6 +1074,7 @@ impl App {
         match self.screen {
             Screen::Library if self.typing => self.search_key(k),
             Screen::Library => self.library_key(k),
+            Screen::Play(_) if self.reading() => self.read_key(k),
             Screen::Play(_) => self.play_key(k),
             Screen::Free(_) => self.free_key(k),
         }
@@ -1137,12 +1263,162 @@ impl App {
         self.fall_key = None;
     }
 
+    /// 正在全屏读谱：这时要收鼠标的点击和滚轮。
+    pub fn reading(&self) -> bool {
+        matches!(&self.screen, Screen::Play(p) if p.reading)
+    }
+
+    fn open_reader(&mut self) {
+        if self.mode == Mode::Text {
+            let why = if self.can_image {
+                tr(
+                    "Reading full screen needs images: press g first",
+                    "全屏读谱需要图片显示，请先按 g 切换",
+                )
+            } else {
+                tr(
+                    "Reading full screen needs a terminal that shows images, such as iTerm2 3.6+, Kitty or Ghostty",
+                    "全屏读谱需要支持图片的终端，例如 iTerm2 3.6+、Kitty、Ghostty",
+                )
+            };
+            return self.say(why, true);
+        }
+        if let Screen::Play(p) = &mut self.screen {
+            p.reading = true;
+        }
+        self.staff_key = None;
+        self.fall_key = None;
+    }
+
+    fn close_reader(&mut self) {
+        if let Screen::Play(p) = &mut self.screen {
+            p.reading = false;
+            p.reader = None;
+        }
+    }
+
+    fn keep_habit(&mut self) {
+        if let Err(e) = self.habit.save() {
+            self.say(
+                t!("Could not save this setting: {e:#}", "设置保存失败：{e:#}"),
+                true,
+            );
+        }
+    }
+
+    /// 读谱时与演奏界面不同的按键；其余的换成演奏界面里作用相同的键，交给 play_key。
+    fn read_key(&mut self, mut k: KeyEvent) {
+        let Screen::Play(p) = &mut self.screen else {
+            return;
+        };
+        let Some(r) = &mut p.reader else {
+            return self.play_key(k);
+        };
+        // 上报所有按键的终端给的是没按 Shift 时的字符
+        let shift = k.modifiers.contains(KeyModifiers::SHIFT);
+        k.code = match k.code {
+            KeyCode::Esc | KeyCode::Char('q' | 'f') => return self.close_reader(),
+            // 蓝牙翻谱踏板发的是方向键或翻页键
+            KeyCode::Left | KeyCode::PageUp => return r.turn(-1, false),
+            KeyCode::Right | KeyCode::PageDown => return r.turn(1, false),
+            KeyCode::Up => return r.turn(-1, true),
+            KeyCode::Down => return r.turn(1, true),
+            KeyCode::Enter => return r.follow(),
+            KeyCode::Char('v') => {
+                self.habit.paged = !self.habit.paged;
+                r.set_paged(self.habit.paged);
+                return self.keep_habit();
+            }
+            KeyCode::Char(c @ ('[' | ']')) => {
+                // 从现在的实际大小算起，它可能因为一行放不下而小于想要的
+                let now = r.sp / self.usual_space();
+                let step = if c == ']' { 1.12 } else { 1.0 / 1.12 };
+                self.habit.zoom = (now * step).clamp(0.5, 3.0);
+                return self.keep_habit();
+            }
+            KeyCode::Char('<') => KeyCode::Down,
+            KeyCode::Char('>') => KeyCode::Up,
+            KeyCode::Char(',') if shift => KeyCode::Down,
+            KeyCode::Char('.') if shift => KeyCode::Up,
+            KeyCode::Char(',') => KeyCode::Left,
+            KeyCode::Char('.') => KeyCode::Right,
+            KeyCode::Char('g') => return,
+            c => c,
+        };
+        self.play_key(k)
+    }
+
+    /// 默认的线间距（像素）。终端不说屏幕有多密，按一个字符宽 7.5 点估计。
+    fn usual_space(&self) -> f32 {
+        const CELL: f32 = 7.5;
+        let sp = reader::default_space(f32::from(self.bands.area.width) * CELL);
+        (sp * self.bands.cell.0 as f32 / CELL).round()
+    }
+
+    fn mouse(&mut self, m: MouseEvent) {
+        let (area, cell) = (self.bands.area, self.bands.cell);
+        let Screen::Play(p) = &mut self.screen else {
+            return;
+        };
+        let Some(r) = &mut p.reader else {
+            return;
+        };
+        let rows = |n: f32| n * cell.1 as f32 / r.sp;
+        match m.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                self.pressed = Some((m.column, m.row));
+                self.drag = m.row;
+            }
+            MouseEventKind::Drag(MouseButton::Left) if m.row != self.drag => {
+                r.drag(rows(f32::from(m.row) - f32::from(self.drag)));
+                self.drag = m.row;
+                self.pressed = None;
+            }
+            MouseEventKind::Up(MouseButton::Left) => {
+                let at = self.pressed.take().filter(|&at| at == (m.column, m.row));
+                let Some((x, y)) = at.filter(|&(x, y)| area.contains((x, y).into())) else {
+                    return r.release(0.0);
+                };
+                // 两侧用来翻页，其余地方点哪里就从哪里开始
+                let edge = (area.width / 12).max(4);
+                if r.paged && x < area.x + edge {
+                    r.turn(-1, false);
+                } else if r.paged && x >= area.right() - edge {
+                    r.turn(1, false);
+                } else if let Some(t) = r.tick_at(
+                    (f32::from(x - area.x) + 0.5) * cell.0 as f32 / r.sp,
+                    rows(f32::from(y - area.y) + 0.5),
+                ) {
+                    p.pos = p.tm.sec(t);
+                    p.follow();
+                    self.audio.send(Cmd::Seek(p.pos));
+                }
+            }
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                let d = if m.kind == MouseEventKind::ScrollDown {
+                    1
+                } else {
+                    -1
+                };
+                if !r.paged {
+                    r.drag(rows(-2.0 * d as f32));
+                } else if self.wheeled.elapsed() > Duration::from_millis(200) {
+                    r.turn(d, false);
+                }
+                // 触控板推一下会连着来很多次，只算一次
+                self.wheeled = Instant::now();
+            }
+            _ => {}
+        }
+    }
+
     fn play_key(&mut self, k: KeyEvent) {
         match k.code {
             KeyCode::Esc | KeyCode::Char('q') => return self.close(),
             KeyCode::Char('-') => return self.set_volume(-10),
             KeyCode::Char('=' | '+') => return self.set_volume(10),
             KeyCode::Char('g') => return self.toggle_mode(),
+            KeyCode::Char('f') => return self.open_reader(),
             KeyCode::Char('m') => {
                 self.metro = !self.metro;
                 return self.audio.send(Cmd::Metronome(self.metro));
@@ -1159,6 +1435,9 @@ impl App {
                     p.pos = 0.0;
                 }
                 p.playing = !p.playing;
+                if p.playing {
+                    p.follow();
+                }
                 self.audio.send(Cmd::Play(p.playing));
             }
             KeyCode::Left => {
@@ -1201,6 +1480,7 @@ impl App {
         }
         if let Some(t) = seek {
             p.pos = t;
+            p.follow();
             self.audio.send(Cmd::Seek(t));
         }
     }
@@ -1412,6 +1692,11 @@ impl App {
             Screen::Free(f) => f.notes.retain(|n| n.off.is_none_or(|o| now - o < 40.0)),
             _ => {}
         }
+        if let Screen::Play(p) = &mut self.screen
+            && let Some(r) = &mut p.reader
+        {
+            r.update(now, p.tm.tick(p.pos + 1e-6));
+        }
     }
 
     // ---------- 绘制 ----------
@@ -1424,7 +1709,11 @@ impl App {
         );
         self.staff = None;
         self.fall = None;
-        if area.width < 60 || area.height < 20 {
+        let small = area.width < 60 || area.height < 20;
+        if small || !self.reading() {
+            self.bands.shown = None;
+        }
+        if small {
             Paragraph::new(tr(
                 "Window too small: at least 60×20 needed",
                 "窗口太小，请放大到至少 60×20",
@@ -1445,6 +1734,12 @@ impl App {
             self.draw_official(f.buffer_mut(), head, body, foot);
         } else if matches!(self.screen, Screen::Library) {
             self.draw_library(f, head, body, foot);
+        } else if self.reading() {
+            let body = Rect {
+                height: body.height + 1,
+                ..body
+            };
+            self.draw_reader(f.buffer_mut(), head, body, cell_px);
         } else {
             let r = Layout::vertical([Constraint::Ratio(1, 3); 3]).split(body);
             self.draw_stage(f, head, [r[0], r[1], r[2]], foot, cell_px);
@@ -2210,62 +2505,7 @@ impl App {
                     &|_| None,
                 );
 
-                let m = p.measure();
-                let tick = p.tm.tick(p.pos);
-                let mut t = vec![
-                    Span::styled(
-                        format!(" {} ", p.title),
-                        Style::new().fg(Color::White).add_modifier(Modifier::BOLD),
-                    ),
-                    Span::styled(
-                        t!(
-                            " Measure {}/{}  ♩={:.0}  Speed {:.0}%  Volume {}%",
-                            " 小节 {}/{}  ♩={:.0}  速度 {:.0}%  音量 {}%",
-                            m + 1,
-                            p.score.measures.len(),
-                            p.tm.bpm_at(tick) * p.speed,
-                            p.speed * 100.0,
-                            self.volume
-                        ),
-                        Style::new().fg(DIM),
-                    ),
-                ];
-                for (h, name) in [tr("Right", "右手"), tr("Left", "左手")].iter().enumerate() {
-                    let c = HANDS[h];
-                    t.push(if p.mute[h] {
-                        Span::styled(
-                            t!("  {name} muted", "  {name}静音"),
-                            Style::new().fg(DIM).add_modifier(Modifier::CROSSED_OUT),
-                        )
-                    } else {
-                        Span::styled(
-                            format!("  {name}"),
-                            Style::new().fg(Color::Rgb(c[0], c[1], c[2])),
-                        )
-                    });
-                }
-                if self.metro {
-                    t.push(Span::styled(
-                        tr("  Metronome", "  节拍器"),
-                        Style::new().fg(ACCENT),
-                    ));
-                }
-                if let Some((a, b)) = p.looped {
-                    t.push(Span::styled(
-                        t!("  Loop {}–{}", "  循环 {}–{}", mmss(a), mmss(b)),
-                        Style::new().fg(ACCENT),
-                    ));
-                } else if p.loop_a.is_some() {
-                    t.push(Span::styled(
-                        tr(
-                            "  Loop start set; press l again to set the end",
-                            "  循环起点已定，再按 l 定终点",
-                        ),
-                        Style::new().fg(ACCENT),
-                    ));
-                }
-                Line::from(t).render(head, buf);
-
+                Line::from(self.play_status(p)).render(head, buf);
                 // 进度条
                 let label = format!(
                     " {} {} / {} ",
@@ -2305,6 +2545,7 @@ impl App {
                         ("m", tr("Metronome", "节拍器")),
                         ("[ ]", tr("Zoom", "瀑布缩放")),
                         ("-=", tr("Volume", "音量")),
+                        ("f", tr("Read", "全屏读谱")),
                         ("g", tr("Image", "画质")),
                         ("Esc", tr("Back", "返回")),
                     ],
@@ -2398,8 +2639,157 @@ impl App {
         }
     }
 
+    /// 演奏和读谱共用的状态行。
+    fn play_status(&self, p: &Player) -> Vec<Span<'static>> {
+        let m = p.measure();
+        let tick = p.tm.tick(p.pos);
+        let mut t = vec![
+            Span::styled(
+                format!(" {} ", p.title),
+                Style::new().fg(Color::White).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                t!(
+                    " Measure {}/{}  ♩={:.0}  Speed {:.0}%  Volume {}%",
+                    " 小节 {}/{}  ♩={:.0}  速度 {:.0}%  音量 {}%",
+                    m + 1,
+                    p.score.measures.len(),
+                    p.tm.bpm_at(tick) * p.speed,
+                    p.speed * 100.0,
+                    self.volume
+                ),
+                Style::new().fg(DIM),
+            ),
+        ];
+        for (h, name) in [tr("Right", "右手"), tr("Left", "左手")].iter().enumerate() {
+            let c = HANDS[h];
+            t.push(if p.mute[h] {
+                Span::styled(
+                    t!("  {name} muted", "  {name}静音"),
+                    Style::new().fg(DIM).add_modifier(Modifier::CROSSED_OUT),
+                )
+            } else {
+                Span::styled(
+                    format!("  {name}"),
+                    Style::new().fg(Color::Rgb(c[0], c[1], c[2])),
+                )
+            });
+        }
+        if self.metro {
+            t.push(Span::styled(
+                tr("  Metronome", "  节拍器"),
+                Style::new().fg(ACCENT),
+            ));
+        }
+        if let Some((a, b)) = p.looped {
+            t.push(Span::styled(
+                t!("  Loop {}–{}", "  循环 {}–{}", mmss(a), mmss(b)),
+                Style::new().fg(ACCENT),
+            ));
+        } else if p.loop_a.is_some() {
+            t.push(Span::styled(
+                tr(
+                    "  Loop start set; press l again to set the end",
+                    "  循环起点已定，再按 l 定终点",
+                ),
+                Style::new().fg(ACCENT),
+            ));
+        }
+        t
+    }
+
+    /// 全屏读谱：上下各留一行字，中间全是谱面。
+    fn draw_reader(&mut self, buf: &mut Buffer, head: Rect, body: Rect, cell_px: (u16, u16)) {
+        // 太宽时缩小画，由终端放大；每格仍是整数像素，各条图片才能对齐
+        let k = (2400.0 / (f32::from(body.width) * f32::from(cell_px.0))).min(1.0);
+        let px = |v: u16| ((f32::from(v) * k).round() as u32).max(2);
+        let cell = (px(cell_px.0), px(cell_px.1));
+        if (self.bands.area, self.bands.cell) != (body, cell) {
+            self.bands.shown = None;
+            (self.bands.area, self.bands.cell) = (body, cell);
+        }
+        let (w, h) = (
+            u32::from(body.width) * cell.0,
+            u32::from(body.height) * cell.1,
+        );
+        let size = (w as f32, h as f32);
+        let sp = self.usual_space() * self.habit.zoom;
+        let now = self.t0.elapsed().as_secs_f64();
+        let Screen::Play(p) = &mut self.screen else {
+            return;
+        };
+        let tick = p.tm.tick(p.pos + 1e-6);
+        let r = p
+            .reader
+            .get_or_insert_with(|| Reader::new(&p.score, size, sp, self.habit.paged, tick));
+        if self.bands.laid != (size, sp) {
+            self.bands.laid = (size, sp);
+            r.resize(&p.score, size, sp);
+        }
+        r.update(now, tick);
+        if let Some(mut pm) = Pixmap::new(w, h) {
+            r.draw(&self.font, &mut pm, &theme(self.mode));
+            self.bands.set(pm);
+        }
+        // 图片在文字层下面，这一片必须用默认背景才能透出来
+        buf.set_style(body, Style::reset());
+
+        let (paged, following, page, pages) = (r.paged, r.following, r.page(), r.page_count());
+        let Screen::Play(p) = &self.screen else {
+            return;
+        };
+        // 靠前放，窄窗口里也不会被截掉
+        let mut t = self.play_status(p);
+        if !following {
+            let s = tr(" Enter: back to the cursor ", " 按回车回到游标 ");
+            t.insert(1, Span::styled(s, Style::new().fg(ACCENT)));
+        }
+        if paged {
+            let s = t!(" Page {}/{} ", " 第 {}/{} 页 ", page + 1, pages);
+            t.insert(1, Span::styled(s, Style::new().fg(DIM)));
+        }
+        Line::from(t).render(head, buf);
+        let foot = Rect {
+            y: body.bottom(),
+            height: 1,
+            ..body
+        };
+        let (turn, line, mode) = if paged {
+            (
+                tr("Page", "翻页"),
+                tr("Page", "翻页"),
+                tr("Scrolling", "改为滚动"),
+            )
+        } else {
+            (
+                tr("Screen", "一屏"),
+                tr("Line", "一行"),
+                tr("Pages", "改为翻页"),
+            )
+        };
+        hint(
+            buf,
+            foot,
+            &[
+                (tr("Space", "空格"), tr("Play", "播放")),
+                ("←→", turn),
+                ("↑↓", line),
+                ("v", mode),
+                ("[ ]", tr("Size", "大小")),
+                (", .", tr("Measure", "小节")),
+                ("< >", tr("Speed", "速度")),
+                ("-=", tr("Volume", "音量")),
+                ("Esc", tr("Back", "返回")),
+            ],
+        );
+    }
+
     /// 在 ratatui 刷新文字之后，补上谱面图片。
     pub fn after_draw(&mut self, out: &mut impl std::io::Write) -> std::io::Result<()> {
+        if self.bands.shown.is_none() {
+            self.bands.clear(out)?;
+        }
+        self.bands.send(out)?;
         if let (Some(pm), Some((_, area, true))) = (&self.staff, self.staff_key) {
             self.kitty[0].show(out, pm, area)?;
         } else if self.staff_key.is_none_or(|k| !k.2) {
@@ -2417,7 +2807,9 @@ impl App {
     pub fn busy(&self) -> bool {
         match &self.screen {
             Screen::Library => false,
-            Screen::Play(p) => p.playing || !self.down.is_empty(),
+            Screen::Play(p) => {
+                p.playing || !self.down.is_empty() || p.reader.as_ref().is_some_and(Reader::busy)
+            }
             Screen::Free(_) => true,
         }
     }

@@ -10,7 +10,9 @@ const special: Record<string, Key> = {
 }
 
 /** Physical keys rather than characters, so that the input method does not matter. */
-function key(code: string): Key | null {
+function key(code: string, shift: boolean): Key | null {
+  if (shift && code === 'Comma') return { char: '<' }
+  if (shift && code === 'Period') return { char: '>' }
   const m = /^(?:Key([A-Z])|Digit(\d))$/.exec(code)
   if (m) return { char: (m[1] ?? m[2]).toLowerCase() }
   return special[code] ?? null
@@ -33,7 +35,7 @@ export function listenToKeyboard(model: Model) {
   addEventListener('keydown', (e) => {
     model.activate()
     if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return
-    const k = key(e.code)
+    const k = key(e.code, e.shiftKey)
     // An open dialog keeps the keyboard to itself
     if (!k || document.querySelector('dialog[open]')) return
     if (k === 'tab' && (e.shiftKey || model.state.screen !== 'free')) return

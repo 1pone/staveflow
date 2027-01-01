@@ -314,6 +314,118 @@ final class ModelTests: XCTestCase {
         model.close()
     }
 
+    func testReadingTheScore() throws {
+        model.setPaged(true)
+        model.setZoom(1)
+        defer { model.setPaged(true); model.setZoom(1) }
+        model.open(4)
+        XCTAssertTrue(model.keyDown(.char("f"), code: 1))
+        XCTAssertTrue(model.reading)
+        XCTAssertTrue(UIApplication.shared.isIdleTimerDisabled, "the score stays lit")
+        let view = ReaderView(model: model, renderer: try XCTUnwrap(Stage.renderer))
+        window = UIWindow(frame: CGRect(x: 0, y: 0, width: 800, height: 600))
+        view.frame = window.bounds
+        window.addSubview(view)
+        window.isHidden = false
+        func settle(_ s: Double = 0.1) {
+            view.layoutIfNeeded()
+            view.arrange()
+            model.changed()
+            RunLoop.main.run(until: Date() + s)
+        }
+        func tap(_ x: CGFloat, _ y: CGFloat) {
+            let f = finger(x, y)
+            view.touchesBegan([f], with: nil)
+            view.touchesEnded([f], with: nil)
+        }
+        func swipe(_ from: CGPoint, _ d: CGVector) {
+            let f = finger(from.x, from.y)
+            view.touchesBegan([f], with: nil)
+            for _ in 0..<10 {
+                f.at.x += d.dx / 10
+                f.at.y += d.dy / 10
+                view.touchesMoved([f], with: nil)
+            }
+            view.touchesEnded([f], with: nil)
+        }
+        func reading() -> SFReading {
+            var r = SFReading()
+            XCTAssertTrue(sf_reading(model.app, &r))
+            return r
+        }
+        settle()
+        let pages = model.read.pages
+        XCTAssertGreaterThan(pages, 3)
+
+        // Pages: the edges, a swipe and the keys turn them, and the music does not pull them back
+        tap(790, 300)
+        settle()
+        XCTAssertEqual(model.read.page, 1)
+        XCTAssertFalse(model.read.following)
+        swipe(CGPoint(x: 500, y: 300), CGVector(dx: -200, dy: 10))
+        settle()
+        XCTAssertEqual(model.read.page, 2)
+        tap(5, 300)
+        XCTAssertTrue(model.keyDown(.pageUp, code: 1) && model.keyDown(.right, code: 1))
+        settle(0.5)
+        XCTAssertEqual(model.read.page, 1)
+        XCTAssertEqual(model.play.measure, 0, "the piece itself has not moved")
+        // A tap on the notes goes there
+        tap(400, 100)
+        settle()
+        XCTAssertGreaterThan(model.play.measure, 4)
+        XCTAssertTrue(model.read.following)
+        XCTAssertEqual(model.read.page, 1)
+        tap(790, 300)
+        XCTAssertTrue(model.keyDown(.enter, code: 1))
+        settle()
+        XCTAssertEqual(model.read.page, 1)
+
+        // Two fingers; the page still has the measure that is played
+        let measure = model.play.measure
+        let (a, b) = (finger(300, 300), finger(500, 300))
+        view.touchesBegan([a], with: nil)
+        view.touchesBegan([b], with: nil)
+        (a.at.x, b.at.x) = (250, 550)
+        view.touchesMoved([a, b], with: nil)
+        view.touchesEnded([a, b], with: nil)
+        settle(0.5)
+        XCTAssertEqual(model.readZoom, 1.5, accuracy: 0.01)
+        XCTAssertEqual(model.readSize, 1.5, accuracy: 0.1)
+        XCTAssertGreaterThan(model.read.pages, pages)
+        XCTAssertTrue(reading().cursor)
+        XCTAssertEqual(model.play.measure, measure)
+        XCTAssertTrue(model.keyDown(.char("["), code: 1))
+        XCTAssertLessThan(model.readZoom, 1.45)
+
+        // The strip: the line that is played stays where it is, a finger moves it
+        XCTAssertTrue(model.keyDown(.char("v"), code: 1))
+        settle(0.5)
+        XCTAssertFalse(model.readPaged)
+        let top = reading().cursor_top
+        for _ in 0..<12 { XCTAssertTrue(model.keyDown(.char("."), code: 1)) }
+        settle(0.5)
+        XCTAssertEqual(reading().cursor_top, top, accuracy: 0.01)
+        swipe(CGPoint(x: 400, y: 500), CGVector(dx: 0, dy: -300))
+        settle()
+        XCTAssertFalse(model.read.following)
+        XCTAssertTrue(!reading().cursor || reading().cursor_top < top - 5)
+        XCTAssertTrue(model.keyDown(.space, code: 1))
+        settle(0.5)
+        XCTAssertTrue(model.read.following, "playing goes back to the cursor")
+        XCTAssertEqual(reading().cursor_top, top, accuracy: 0.01)
+        XCTAssertTrue(model.keyDown(.char("<"), code: 1))
+        XCTAssertEqual(model.play.speed, 95)
+
+        // Out of the score first, then out of the piece; how it was read is remembered
+        XCTAssertTrue(model.keyDown(.escape, code: 1))
+        XCTAssertFalse(model.reading)
+        XCTAssertEqual(model.screen, .play)
+        XCTAssertFalse(try AppModel().readPaged)
+        XCTAssertTrue(model.keyDown(.escape, code: 1))
+        XCTAssertEqual(model.screen, .library)
+    }
+
     func testChordAndSlideWithSeveralFingers() throws {
         model.openFree()
         let stage = try stage()
@@ -370,9 +482,10 @@ final class ModelTests: XCTestCase {
     func testNarrowWindows() throws {
         for (name, size) in [("split", CGSize(width: 320, height: 1100)), ("half", CGSize(width: 590, height: 800)),
                              ("phone", CGSize(width: 667, height: 375))] {
-            for screen in ["library", "play", "folded", "free"] {
+            for screen in ["library", "play", "folded", "read", "free"] {
                 switch screen {
                 case "play", "folded": model.open(4)
+                case "read": model.openReader()
                 case "free": model.openFree()
                 default: model.close()
                 }
@@ -384,6 +497,7 @@ final class ModelTests: XCTestCase {
                 w.overrideUserInterfaceStyle = .dark
                 w.rootViewController = host
                 w.isHidden = false
+                defer { w.rootViewController = nil } // or it lays out the score for its own size
                 RunLoop.main.run(until: Date() + 0.15)
                 guard let dir = ProcessInfo.processInfo.environment["RENDER_OUT"] else { continue }
                 let image = UIGraphicsImageRenderer(bounds: w.bounds).image { _ in

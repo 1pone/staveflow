@@ -43,6 +43,7 @@ export const Play = ({ model, stage, width }: { model: Model; stage: Stage; widt
         <span className="space" />
         {hand(true)}
         {hand(false)}
+        <IconButton icon="expand" size={18} id="read" label={tr('Read the score full screen', '全屏读谱')} onClick={() => model.openReader()} />
       </header>
       <StageView stage={stage} label={tr(
         `Score, waterfall and piano for “${p.title}”. Tap to play or pause, drag to move.`,
@@ -82,7 +83,7 @@ export const Play = ({ model, stage, width }: { model: Model; stage: Stage; widt
 }
 
 /** Go to any measure. */
-const Jump = ({ model }: { model: Model }) => {
+export const Jump = ({ model }: { model: Model }) => {
   const last = Math.max(model.state.play.measures - 1, 0)
   const [m, setM] = useState(model.state.play.measure)
   const go = (v: number) => {

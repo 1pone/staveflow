@@ -1,5 +1,6 @@
 import type { Geometry, PlayState } from '../engine/core'
 import type { Model } from '../model'
+import { Reader } from './reader'
 import { Keys, layout, Renderer, type Frame, type KeyRange, type Layout, type PianoKey } from './renderer'
 
 interface Finger {
@@ -16,7 +17,8 @@ interface Finger {
 
 const distance = (a: Finger, b: Finger) => Math.max(Math.hypot(a.x - b.x, a.y - b.y), 40)
 
-/** Staff, waterfall and piano in one canvas, with all their gestures. Lives outside React. */
+/** Staff, waterfall and piano in one canvas, with all their gestures, or the full screen score.
+ *  Lives outside React. */
 export class Stage {
   readonly canvas = document.createElement('canvas')
   /** Called after every frame with the time stamp and the milliseconds spent on it. */
@@ -36,6 +38,8 @@ export class Stage {
   private fingers = new Map<number, Finger>()
   private pinch: { distance: number; window: number } | null = null
   private scrubbing = false
+  /** Set while the score fills the screen. */
+  private reader: Reader | null = null
   private observer = new ResizeObserver((e) => this.resize(e[e.length - 1]))
 
   constructor(private model: Model) {
@@ -52,6 +56,7 @@ export class Stage {
     c.addEventListener('webglcontextrestored', () => {
       this.renderer = new Renderer(this.gl!, model.core, this.keys)
       this.renderer.load(this.geometry)
+      this.reader?.forget()
       this.wake()
     })
     c.addEventListener('pointerdown', (e) => this.down(e))
@@ -62,6 +67,10 @@ export class Stage {
     c.addEventListener('contextmenu', (e) => e.preventDefault())
     // Pinching on a trackpad arrives as a wheel event with ctrl
     c.addEventListener('wheel', (e) => {
+      if (this.reader) {
+        e.preventDefault()
+        return this.reader.wheel(e)
+      }
       if (!e.ctrlKey || !this.last) return
       e.preventDefault()
       model.setWindow(this.last.window * Math.exp(e.deltaY * 0.01))
@@ -72,6 +81,7 @@ export class Stage {
 
   /** Shows the piece or free play that is open now. */
   attach(parent: HTMLElement) {
+    this.reader = this.model.state.reading ? new Reader(this.model) : null
     this.geometry = this.model.core.geometry()
     this.last = null
     this.renderer?.load(this.geometry)
@@ -127,15 +137,22 @@ export class Stage {
     if (gap > 0.002 && gap < 0.04) this.interval += (gap - this.interval) * 0.05
     this.lastFrame = at
     // Keep going for what is under the fingers as well
-    if (this.draw(at) || this.fingers.size) this.wake()
+    if (this.draw(at) || this.fingers.size || this.reader?.touched) this.wake()
     this.onFrame?.(at, performance.now() - t0)
   }
 
   private draw(at: number): boolean {
     // This frame is seen when the next one begins
     const host = at / 1000 + this.interval
+    const { width, height, scale } = this.layout
+    const sheet = width && this.reader?.arrange(width, height, scale)
+    if (sheet) this.renderer?.loadSheet(sheet)
     const more = this.model.advance(host)
-    if (this.renderer && this.layout.width) this.renderer.render(this.makeFrame(host))
+    if (!this.renderer || !width) return more
+    if (this.reader) {
+      const reading = this.model.core.reading(), play = this.model.core.playState()
+      if (reading && play) this.renderer.renderSheet({ width, height, space: this.reader.space, reading, tick: play.tick })
+    } else this.renderer.render(this.makeFrame(host))
     return more
   }
 
@@ -187,6 +204,7 @@ export class Stage {
     if (e.button !== 0) return
     this.canvas.setPointerCapture(e.pointerId)
     const [x, y] = this.point(e)
+    if (this.reader) return this.reader.down(e.pointerId, x, y, e.timeStamp)
     const py = y * this.layout.scale
     const f: Finger = {
       area: py < this.layout.fall ? 'staff' : py < this.layout.piano ? 'fall' : 'piano',
@@ -206,6 +224,7 @@ export class Stage {
   }
 
   private move(e: PointerEvent) {
+    if (this.reader) return this.reader.move(e.pointerId, ...this.point(e), e.timeStamp)
     const f = this.fingers.get(e.pointerId)
     if (!f) return
     ;[f.x, f.y] = this.point(e)
@@ -243,6 +262,7 @@ export class Stage {
   }
 
   private up(e: PointerEvent, tap: boolean) {
+    if (this.reader) return this.reader.up(e.pointerId, tap, e.timeStamp)
     const f = this.fingers.get(e.pointerId)
     if (!f) return
     this.fingers.delete(e.pointerId)

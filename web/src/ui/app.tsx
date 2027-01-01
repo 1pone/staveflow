@@ -7,6 +7,7 @@ import { Free } from './free'
 import { Library } from './library'
 import { Official } from './official'
 import { Play } from './play'
+import { Read } from './read'
 import { Sounds } from './sounds'
 
 export const App = ({ model, stage }: { model: Model; stage: Stage }) => {
@@ -44,7 +45,8 @@ export const App = ({ model, stage }: { model: Model; stage: Stage }) => {
   return (
     <>
       {s.screen === 'library' && <Library model={model} width={width} />}
-      {s.screen === 'play' && <Play model={model} stage={stage} width={width} />}
+      {s.screen === 'play' && s.reading && <Read model={model} stage={stage} width={width} />}
+      {s.screen === 'play' && !s.reading && <Play model={model} stage={stage} width={width} />}
       {s.screen === 'free' && <Free model={model} stage={stage} width={width} />}
       <input ref={picker} type="file" multiple hidden accept=".mid,.midi,.musicxml,.xml,.mxl,.sf2,audio/midi"
         onChange={(e) => {

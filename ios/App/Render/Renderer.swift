@@ -100,6 +100,15 @@ struct StageFrame {
     var typingBase: Int?
 }
 
+/// The same for the full screen score.
+struct ReadFrame {
+    var size: CGSize
+    /// Pixels per staff space.
+    var space: CGFloat
+    var reading: SFReading
+    var tick: Double
+}
+
 final class Renderer {
     static let playhead: CGFloat = 0.3, livePlayhead: CGFloat = 0.82
 
@@ -116,6 +125,9 @@ final class Renderer {
     private var bars: [Double] = []
     private var piece: SFGeometry?
     private var headers: [UInt32: ([Prim], Float)] = [:]
+    /// The full screen score, and which primitives belong to each line.
+    private var sheet: MTLBuffer?
+    private var systems: [SFSystem] = []
     /// Asks the engine for the header of a measure.
     var header: (UInt32) -> ([SFPrim], Float) = { _ in ([], 0) }
 
@@ -229,6 +241,19 @@ final class Renderer {
         bars = Array(UnsafeBufferPointer(start: g.bars, count: g.bar_count))
     }
 
+    /// Uploads the lines of the full screen score, after `load`.
+    func load(sheet s: SFSheet) {
+        let height = (piece?.bass_y ?? 9) + 4
+        let p = UnsafeBufferPointer(start: s.prims, count: s.prim_count).map { p in
+            var p = Self.indexed(p)
+            // The brace in the atlas has the height that the scrolling staff needs
+            if p.glyph == MusicFont.brace { p.a.3 = p.a.1 / height }
+            return p
+        }
+        sheet = device.makeBuffer(bytes: p, length: max(p.count, 1) * MemoryLayout<SFPrim>.stride)
+        systems = Array(UnsafeBufferPointer(start: s.systems, count: s.system_count))
+    }
+
     /// First index in `range` for which the sorted array reaches `v`.
     private static func lower(_ a: [Float], _ range: Range<Int>, _ v: Float) -> Int {
         var (lo, hi) = (range.lowerBound, range.upperBound)
@@ -241,7 +266,10 @@ final class Renderer {
 
     // MARK: Per-frame buffer
 
+    /// Waits for a free buffer of the ring; `encode` gives it back.
     private func reserve(_ bytes: Int) {
+        inFlight.wait()
+        turn = (turn + 1) % ring.count
         if ring[turn].length < bytes,
            let b = device.makeBuffer(length: bytes * 2, options: .storageModeShared) {
             ring[turn] = b
@@ -263,7 +291,7 @@ final class Renderer {
         var v = viewport
         e.setRenderPipelineState(quadPipe)
         e.setVertexBytes(&v, length: MemoryLayout.size(ofValue: v), index: 1)
-        e.setFragmentTexture(labels?.texture, index: 0)
+        e.setFragmentTexture((labels ?? glyphs)?.texture, index: 0)
         e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: quads.count)
     }
 
@@ -278,40 +306,56 @@ final class Renderer {
     @discardableResult
     func render(_ f: StageFrame, to target: MTLTexture,
                 present: ((MTLCommandBuffer) -> Void)? = nil) -> MTLCommandBuffer? {
-        inFlight.wait()
-        guard let cmd = queue.makeCommandBuffer() else {
-            inFlight.signal()
-            return nil
-        }
-        turn = (turn + 1) % ring.count
         let live = f.live.map { UnsafeBufferPointer(start: $0.prims, count: $0.prim_count).map(Self.indexed) } ?? []
         let rising = f.live.map { Array(UnsafeBufferPointer(start: $0.blocks, count: $0.block_count)) } ?? []
         prepare(f)
         reserve((laneQuads.count + pianoQuads.count + 200) * MemoryLayout<Quad>.stride
             + (live.count + 100) * MemoryLayout<SFPrim>.stride
             + rising.count * MemoryLayout<SFBlock>.stride + 16 * 256)
+        return encode(target, Palette.background, present) { e in
+            let l = f.layout
+            guard Int(l.size.width) <= target.width, Int(l.size.height) <= target.height,
+                  l.staff.height > 8, l.fall.height > 8, l.piano.height > 8 else { return }
+            let v = SIMD2(Float(l.size.width), Float(l.size.height))
+            e.setViewport(MTLViewport(originX: 0, originY: 0, width: l.size.width,
+                                      height: l.size.height, znear: 0, zfar: 1))
+            clip(l.fall, e)
+            drawFall(f, rising, v, e)
+            clip(l.piano, e)
+            draw(quads: pianoQuads, viewport: v, e)
+            clip(l.staff, e)
+            drawStaff(f, live, v, e)
+        }
+    }
 
+    /// The same for the full screen score.
+    @discardableResult
+    func render(_ f: ReadFrame, to target: MTLTexture,
+                present: ((MTLCommandBuffer) -> Void)? = nil) -> MTLCommandBuffer? {
+        prepareGlyphs(space: f.space, brace: CGFloat(piece?.bass_y ?? 9) + 4)
+        reserve(4096)
+        return encode(target, Palette.staffBackground, present) { e in
+            guard Int(f.size.width) <= target.width, Int(f.size.height) <= target.height else { return }
+            e.setViewport(MTLViewport(originX: 0, originY: 0, width: f.size.width,
+                                      height: f.size.height, znear: 0, zfar: 1))
+            drawSheet(f, e)
+        }
+    }
+
+    private func encode(_ target: MTLTexture, _ bg: SIMD4<Float>, _ present: ((MTLCommandBuffer) -> Void)?,
+                        _ draw: (MTLRenderCommandEncoder) -> Void) -> MTLCommandBuffer? {
+        guard let cmd = queue.makeCommandBuffer() else {
+            inFlight.signal()
+            return nil
+        }
         let pass = MTLRenderPassDescriptor()
-        let bg = Palette.background
         pass.colorAttachments[0].texture = target
         pass.colorAttachments[0].loadAction = .clear
         pass.colorAttachments[0].storeAction = .store
         pass.colorAttachments[0].clearColor = MTLClearColor(
             red: Double(bg.x), green: Double(bg.y), blue: Double(bg.z), alpha: 1)
         if let e = cmd.makeRenderCommandEncoder(descriptor: pass) {
-            let l = f.layout
-            if Int(l.size.width) <= target.width, Int(l.size.height) <= target.height,
-               l.staff.height > 8, l.fall.height > 8, l.piano.height > 8 {
-                let v = SIMD2(Float(l.size.width), Float(l.size.height))
-                e.setViewport(MTLViewport(originX: 0, originY: 0, width: l.size.width,
-                                          height: l.size.height, znear: 0, zfar: 1))
-                clip(l.fall, e)
-                drawFall(f, rising, v, e)
-                clip(l.piano, e)
-                draw(quads: pianoQuads, viewport: v, e)
-                clip(l.staff, e)
-                drawStaff(f, live, v, e)
-            }
+            draw(e)
             e.endEncoding()
         }
         cmd.addCompletedHandler { [weak self, inFlight] c in
@@ -347,10 +391,8 @@ final class Renderer {
         return (sp, dy, CGFloat(top), CGFloat(bass))
     }
 
-    /// Rebuilds what depends on the size, the visible keys or the pressed keys.
-    private func prepare(_ f: StageFrame) {
-        let m = staffMetrics(f)
-        let want = min(m.sp * 2, 90), brace = m.bass + 4
+    private func prepareGlyphs(space: CGFloat, brace: CGFloat) {
+        let want = min(space * 2, 90)
         if glyphs == nil || glyphKey.brace != brace || glyphKey.density < want * 0.7
             || glyphKey.density > want * 1.8 {
             glyphs = Atlas(font.shapes(density: want, braceHeight: brace), device: device, queue: queue,
@@ -360,6 +402,12 @@ final class Renderer {
             }
             glyphKey = (want, brace)
         }
+    }
+
+    /// Rebuilds what depends on the size, the visible keys or the pressed keys.
+    private func prepare(_ f: StageFrame) {
+        let m = staffMetrics(f)
+        prepareGlyphs(space: m.sp, brace: m.bass + 4)
 
         let l = f.layout, k = f.keyboard
         let unit = l.size.width / CGFloat(k.count * 6)
@@ -546,5 +594,28 @@ final class Renderer {
                                          start: .infinity, end: .infinity, flags: 0, pad: 0)))
         (u.origin.x, u.scroll) = (0, 0)
         if bind(front, e) { staff(0, front.count) }
+    }
+
+    private func drawSheet(_ f: ReadFrame, _ e: MTLRenderCommandEncoder) {
+        let v = SIMD2(Float(f.size.width), Float(f.size.height)), sp = f.space, r = f.reading
+        if r.cursor {
+            let x = CGFloat(r.cursor_x) * sp, w = max(0.16 * sp, 1)
+            draw(quads: [Self.box(x - w / 2, CGFloat(r.cursor_top) * sp, w,
+                                  CGFloat(r.cursor_bottom - r.cursor_top) * sp, Palette.playhead)], viewport: v, e)
+        }
+        guard let sheet, let glyphs else { return }
+        // Played notes turn back to ink: this is for reading
+        var u = StaffUniforms(viewport: v, sp: Float(sp), tick: Float(f.tick), done0: Palette.ink, done1: Palette.ink)
+        e.setRenderPipelineState(staffPipe)
+        e.setVertexBuffer(sheet, offset: 0, index: 0)
+        e.setVertexBuffer(glyphEntries, offset: 0, index: 2)
+        e.setFragmentTexture(glyphs.texture, index: 0)
+        for p in UnsafeBufferPointer(start: r.places, count: r.place_count) where Int(p.system) < systems.count {
+            let s = systems[Int(p.system)]
+            u.origin = SIMD2(Float((CGFloat(p.x) * sp).rounded()), Float((CGFloat(p.y) * sp).rounded()))
+            e.setVertexBytes(&u, length: MemoryLayout.size(ofValue: u), index: 1)
+            e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4,
+                             instanceCount: Int(s.count), baseInstance: Int(s.first))
+        }
     }
 }

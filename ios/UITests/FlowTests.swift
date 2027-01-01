@@ -109,6 +109,76 @@ final class FlowTests: XCTestCase {
         XCTAssertTrue(app.buttons["Hide controls"].exists)
     }
 
+    func testReadingFullScreen() throws {
+        app.launch() // rotating first makes XCTest lose the launch arguments
+        XCUIDevice.shared.orientation = .landscapeLeft
+        sleep(1) // the rotation
+        app.buttons["piece-4"].tap()
+        XCTAssertTrue(app.buttons["read"].waitForExistence(timeout: 5))
+        app.buttons["read"].tap()
+        let reader = app.otherElements["reader"], follow = app.buttons["follow"], paged = app.buttons["paged"]
+        XCTAssertTrue(reader.waitForExistence(timeout: 3))
+        XCTAssertFalse(app.otherElements["stage"].exists)
+        func at(_ x: Double, _ y: Double) -> XCUICoordinate { reader.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y)) }
+        if paged.label.hasPrefix("Scrolling") { paged.tap() }
+
+        // Turning pages does not move the music; the button goes back to it
+        at(0.98, 0.5).tap()
+        XCTAssertTrue(follow.waitForExistence(timeout: 3))
+        at(0.8, 0.5).press(forDuration: 0.05, thenDragTo: at(0.3, 0.5))
+        sleep(1)
+        try shot("read-turned")
+        XCTAssertEqual(measure(), 1)
+        follow.tap()
+        XCTAssertTrue(follow.waitForNonExistence(within: 3))
+        // A tap on the notes starts there
+        at(0.98, 0.5).tap()
+        sleep(1)
+        at(0.5, 0.3).tap()
+        XCTAssertGreaterThan(measure(), 1)
+        XCTAssertFalse(follow.exists)
+
+        paged.tap()
+        XCTAssertTrue(paged.label.hasPrefix("Scrolling"), paged.label)
+        app.buttons["play"].tap()
+        XCTAssertEqual(app.buttons["play"].label, "Pause")
+        at(0.5, 0.8).press(forDuration: 0.05, thenDragTo: at(0.5, 0.2))
+        XCTAssertTrue(follow.waitForExistence(timeout: 3), "looking elsewhere while it plays")
+        sleep(1)
+        XCTAssertTrue(follow.exists)
+        try shot("read-scroll")
+        follow.tap()
+        XCTAssertTrue(follow.waitForNonExistence(within: 3))
+
+        app.buttons["More"].tap()
+        XCTAssertTrue(app.sliders["Volume"].waitForExistence(timeout: 3))
+        sleep(1)
+        try shot("read-more")
+        app.buttons["More: Size"].tap()
+        if app.buttons["Done"].exists { app.buttons["Done"].tap() } else {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.5)).tap()
+        }
+        XCTAssertTrue(app.sliders["Volume"].waitForNonExistence(within: 3))
+        // Turned: other lines, the same place
+        let before = measure()
+        XCUIDevice.shared.orientation = .portrait
+        sleep(1)
+        try shot("read-portrait")
+        XCTAssertEqual(Double(measure()), Double(before), accuracy: 3)
+
+        app.buttons["unread"].tap()
+        XCTAssertTrue(app.otherElements["stage"].waitForExistence(timeout: 3))
+        XCTAssertEqual(app.buttons["play"].label, "Pause", "it plays on")
+        // The mode is remembered
+        app.buttons["read"].tap()
+        XCTAssertTrue(paged.waitForExistence(timeout: 3))
+        XCTAssertTrue(paged.label.hasPrefix("Scrolling"), paged.label)
+        paged.tap()
+        app.buttons["unread"].tap()
+        app.buttons["back"].tap()
+        XCTAssertTrue(app.buttons["piece-0"].waitForExistence(timeout: 3))
+    }
+
     /// Every small window can be closed again, also on a phone on its side.
     func testSmallWindowsClose() throws {
         app.launch() // rotating first makes XCTest lose the launch arguments

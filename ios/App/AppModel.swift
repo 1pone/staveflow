@@ -69,6 +69,12 @@ struct FreeInfo: Equatable {
     var metronome = false, sustain = false, hasNotes = false
 }
 
+/// The same for the full screen score.
+struct ReadInfo: Equatable {
+    var following = true
+    var page = 0, pages = 0
+}
+
 /// The position, apart from the rest because it changes many times a second.
 final class PlayClock: ObservableObject {
     @Published var pos = 0.0
@@ -124,6 +130,19 @@ final class AppModel: ObservableObject {
     @Published var folded = UserDefaults.standard.bool(forKey: "controlsFolded") {
         didSet { UserDefaults.standard.set(folded, forKey: "controlsFolded") }
     }
+    /// The score fills the screen.
+    @Published private(set) var reading = false
+    @Published private(set) var read = ReadInfo()
+    /// In pages, or as one long strip.
+    @Published private(set) var readPaged = UserDefaults.standard.object(forKey: "readPaged") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(readPaged, forKey: "readPaged") }
+    }
+    /// Size of the music that was asked for, 1 being usual for the screen.
+    @Published private(set) var readZoom = UserDefaults.standard.object(forKey: "readZoom") as? Double ?? 1 {
+        didSet { UserDefaults.standard.set(readZoom, forKey: "readZoom") }
+    }
+    /// The size it has: whole pixels, and small enough for a line to fit.
+    @Published private(set) var readSize = 1.0
     let clock = PlayClock()
 
     /// Shows the file picker; set by the root view controller.
@@ -137,6 +156,7 @@ final class AppModel: ObservableObject {
     var takeKeys: () -> Void = {}
     /// Redraws the stage; set by the stage view while it is on screen.
     var wakeStage: (() -> Void)?
+    weak var stage: UIView?
 
     let home: String
     let app: OpaquePointer
@@ -621,6 +641,7 @@ final class AppModel: ObservableObject {
         typing = [:]
         play = PlayInfo(title: pieces[i].title)
         shownPos = -1
+        reading = false
         screen = .play
         audio.measure()
         changed()
@@ -638,6 +659,7 @@ final class AppModel: ObservableObject {
         sf_close(app)
         typing = [:]
         screen = .library
+        reading = false
         UIApplication.shared.isIdleTimerDisabled = false
     }
 
@@ -663,13 +685,18 @@ final class AppModel: ObservableObject {
                 bpm: Int(s.bpm.rounded()), speed: Int((s.speed * 100).rounded()), window: s.window,
                 muteRight: s.mute_right, muteLeft: s.mute_left, metronome: s.metronome, loop: Int(s.loop),
                 loopStart: s.loop_start, loopEnd: s.loop_end, end: s.end)
-            if p.playing != play.playing { UIApplication.shared.isIdleTimerDisabled = p.playing }
+            if p.playing != play.playing { keepAwake(p.playing) }
             if p != play { play = p }
             // The bar moves a few points per second at most; ten updates are plenty
             if abs(s.pos - shownPos) >= 0.1 || !s.playing && s.pos != shownPos {
                 shownPos = s.pos
                 clock.pos = s.pos
             }
+        }
+        var r = SFReading()
+        if reading, sf_reading(app, &r) {
+            let n = ReadInfo(following: r.following, page: Int(r.page), pages: Int(r.page_count))
+            if n != read { read = n }
         }
         var f = SFFreeState()
         if sf_free_state(app, &f) {
@@ -678,6 +705,47 @@ final class AppModel: ObservableObject {
             if n != free { free = n }
         }
     }
+
+    /// Playing, or a score on the music stand.
+    private func keepAwake(_ playing: Bool) { UIApplication.shared.isIdleTimerDisabled = playing || reading }
+
+    // MARK: Reading
+
+    func openReader() {
+        guard screen == .play, !reading else { return }
+        reading = true
+        read = ReadInfo()
+        keepAwake(play.playing)
+    }
+
+    func closeReader() {
+        sf_read_close(app)
+        reading = false
+        keepAwake(play.playing)
+        changed()
+    }
+
+    /// Breaks the piece into lines for a view of this size in pixels. Returns the pixels per staff space.
+    func layoutReading(_ size: CGSize, scale: CGFloat) -> CGFloat {
+        let usual = (sf_read_space(Float(size.width / scale)) * Float(scale)).rounded()
+        let space = sf_read_layout(app, Float(size.width), Float(size.height), usual * Float(readZoom), readPaged)
+        let real = Double(space / usual)
+        if real != readSize { DispatchQueue.main.async { self.readSize = real } }
+        return CGFloat(space)
+    }
+
+    func setZoom(_ z: Double) {
+        let z = min(max(z, 0.5), 3)
+        if z != readZoom { readZoom = z }
+    }
+    /// One step larger or smaller than it is now.
+    func zoom(_ d: Int) { setZoom(readSize * pow(1.12, Double(d))) }
+    func setPaged(_ on: Bool) { readPaged = on; sf_read_paged(app, on); changed() }
+    /// A page or a screenful; `line` only moves the strip by one line.
+    func turn(_ d: Int, line: Bool = false) { sf_read_turn(app, Int32(d), line); changed() }
+    func followCursor() { sf_read_follow(app); changed() }
+    /// In staff spaces from the top left.
+    func tapSheet(_ p: CGPoint) { if sf_read_tap(app, Float(p.x), Float(p.y)) { changed() } }
 
     // MARK: Playback
 
@@ -737,7 +805,7 @@ final class AppModel: ObservableObject {
         guard confirmDelete == nil, editing == nil, !choosingSound, !browsing else { return false }
         switch screen {
         case .library: return libraryKey(k)
-        case .play: return playKey(k)
+        case .play: return reading && readKey(k) || playKey(k)
         case .free:
             if case .char(let c) = k, let u = c.unicodeScalars.first {
                 let off = sf_typing_offset(u.value)
@@ -801,8 +869,30 @@ final class AppModel: ObservableObject {
         case .char("m"): toggleMetronome()
         case .char("["): setWindow(play.window * 1.25)
         case .char("]"): setWindow(play.window / 1.25)
+        case .char("f"): openReader()
         case .char("-"): setVolume(volume - 10)
         case .char("="), .char("+"): setVolume(volume + 10)
+        default: return false
+        }
+        return true
+    }
+
+    /// What differs while reading: pedals that turn pages send arrows or page keys.
+    private func readKey(_ k: Key) -> Bool {
+        switch k {
+        case .escape, .char("q"), .char("f"): closeReader()
+        case .left, .pageUp: turn(-1)
+        case .right, .pageDown: turn(1)
+        case .up: turn(-1, line: true)
+        case .down: turn(1, line: true)
+        case .enter: followCursor()
+        case .char("v"): setPaged(!readPaged)
+        case .char("["): zoom(-1)
+        case .char("]"): zoom(1)
+        case .char(","): step(-1)
+        case .char("."): step(1)
+        case .char("<"): setSpeed(play.speed - 5)
+        case .char(">"): setSpeed(play.speed + 5)
         default: return false
         }
         return true
