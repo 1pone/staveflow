@@ -363,6 +363,17 @@ pub(crate) fn perform(sc: &Score, notes: Vec<Voiced>) -> Vec<PlayNote> {
             c.ornament = c.ornament.or(m.ornament).or(wave);
         }
     }
+    // 波浪线盖住的音都颤，直到写着收尾的那个
+    for w in &sc.waves {
+        let (a, b) = (&sc.notes[w.from], &sc.notes[w.to]);
+        let from = sc.notes.partition_point(|n| n.start <= a.start);
+        for n in sc.notes[from..].iter().take_while(|n| n.start <= b.start) {
+            if n.grace == 0 && (n.staff, n.voice) == (a.staff, a.voice) {
+                let c = chords.get_mut(&key(n)).unwrap();
+                c.ornament = c.ornament.or(Some(Ornament::Trill));
+            }
+        }
+    }
     // 连线盖住的断奏（非连非断）只缩短一点
     let mut under: HashMap<(u8, u16), Vec<(i64, i64)>> = HashMap::new();
     for s in &sc.slurs {

@@ -217,9 +217,20 @@ impl Pen<'_> {
         let (up, down, w) = glyph_extent(g);
         let (up, down, w) = (up * s, down * s, w * s);
         let at = (c.at.row, c.staff);
-        let x = c.x - w / 2.0;
+        let mut x = c.x - w / 2.0;
         let y0 = if c.staff == 1 { c.at.bass_y } else { 0.0 };
-        let edge = self.sky.edge(at, x - 0.1, x + w + 0.1, above);
+        let mut edge = self.sky.edge(at, x - 0.1, x + w + 0.1, above);
+        if w > 1.5 {
+            // 宽的只有一角碰到旁边的符尾时，横着让一点，不往外跳
+            for dx in [0.3, 0.6, -0.3, -0.6] {
+                let e = self.sky.edge(at, x + dx - 0.1, x + dx + w + 0.1, above);
+                let gain = |e: f32| (edge.unwrap_or(e) - e) * if above { -1.0 } else { 1.0 };
+                if e.is_none_or(|e| gain(e) > 1.0) {
+                    (x, edge) = (x + dx, e);
+                    break;
+                }
+            }
+        }
         let mut edge = edge.unwrap_or(y0 + 2.0);
         if !inside {
             edge = if above {
@@ -647,8 +658,13 @@ pub(crate) fn draw(
             let y = pen.sky.edge(at, x - 0.3, x + 0.3, *above);
             y.unwrap_or(if *above { c.hi } else { c.lo }) + d * 0.35
         };
-        let (xa, xb) = (a.x + 0.15, b.x - 0.15);
-        let (ya, yb) = (tip(a, xa), tip(b, xb));
+        let (xa, mut xb) = (a.x + 0.15, b.x - 0.15);
+        let (mut ya, mut yb) = (tip(a, xa), tip(b, xb));
+        if a.grace > 0 && b.grace == 0 && !above && !b.stem && a.staff == b.staff {
+            // 倚音从下面连到符干朝下的音：落在音头旁边，不去绕符干
+            xb = b.x - 0.8;
+            (ya, yb) = (a.lo + 0.7, b.lo + 0.7);
+        }
         let arcs = if a.at.row == b.at.row {
             vec![Arc {
                 at: (a.at.row, a.staff),
