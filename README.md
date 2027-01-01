@@ -181,7 +181,8 @@ If your terminal does support images but was not detected, run `staveflow --grap
 ## Known limitations
 
 - MIDI files contain only performance data, so the staff is inferred: each hand is written as one voice, and single-track files are split between hands by pitch. Use MusicXML for accurate notation.
-- Slurs, dynamic markings, fingerings and ornament signs are not drawn. Dynamics and pedalling are still heard.
+- Slurs, fingerings, ornaments, arpeggios, articulations and fermatas in MusicXML files are drawn. Trills, mordents, turns, arpeggios, staccato and accents are also heard; in Bach, Handel, Scarlatti, Couperin, Rameau, Purcell, Haydn and Mozart trills start on the upper note, elsewhere on the written one. Fermatas do not stop the music.
+- Dynamic markings, hairpins, pedal marks and words such as *rit.* are not drawn. Dynamics and pedalling are still heard.
 - In free play, notes are placed on the staff by time only; rhythm is not inferred.
 
 ## Development

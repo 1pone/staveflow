@@ -245,7 +245,10 @@ fn every_glyph_has_an_outline() {
     assert_eq!(i, b.len());
     assert!([0xE000, 0xE050, 0xE062].iter().all(|c| have.contains(c)));
     let t = T::new();
-    for p in 0..5 {
+    // 各种记号都有的一份
+    let marks = include_bytes!("../../../tests/data/marks.musicxml");
+    assert!(t.import("marks.musicxml", marks) > 0);
+    for p in 0..6 {
         unsafe {
             assert!(sf_open(t.app(), p));
             let g = std::slice::from_raw_parts(web_geometry(&mut *t.w), 14);
