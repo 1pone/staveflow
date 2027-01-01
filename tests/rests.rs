@@ -165,6 +165,7 @@ fn note(start: i64, dur: i64, base: u8, step: i32, voice: u16) -> Note {
         accidental: None,
         vel: 80,
         ottava: 0,
+        marks: None,
     }
 }
 

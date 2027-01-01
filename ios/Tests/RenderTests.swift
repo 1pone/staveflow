@@ -168,6 +168,36 @@ final class RenderTests: XCTestCase {
         XCTAssertFalse(sf_reading(app, &reading))
     }
 
+    func testEveryKindOfMarkIsDrawn() throws {
+        let r = try renderer()
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../tests/data/marks.musicxml").standardizedFileURL
+        var new = false
+        let index = sf_library_import(app, file.path, &new, nil)
+        XCTAssertGreaterThanOrEqual(index, 0)
+        XCTAssertTrue(sf_open(app, Int(index)))
+        var g = SFGeometry()
+        XCTAssertTrue(sf_geometry(app, &g))
+        var drawn = Set<UInt32>()
+        for p in UnsafeBufferPointer(start: g.prims, count: g.prim_count) where p.flags & 3 == 0 {
+            XCTAssertNotNil(MusicFont.index[p.glyph], String(p.glyph, radix: 16))
+            drawn.insert(p.glyph)
+        }
+        // Trill, mordents, turn, fermata, arpeggio, fingers
+        XCTAssertTrue(drawn.isSuperset(of: [0xE566, 0xE56C, 0xE56D, 0xE567, 0xE4C0, 0xEAA9, 0xED11, 0xED15]))
+        r.load(g)
+        let size = CGSize(width: 1500, height: 500)
+        XCTAssertEqual(sf_read_layout(app, 1500, 500, 14, false), 14)
+        var s = SFSheet(), reading = SFReading()
+        XCTAssertTrue(sf_sheet(app, &s) && sf_reading(app, &reading))
+        r.load(sheet: s)
+        let picture = try draw(r, size) {
+            r.render(ReadFrame(size: size, space: 14, reading: reading, tick: 0), to: $0)
+        }
+        try picture.save("marks")
+        sf_read_close(app)
+    }
+
     func testFreePlayShowsNotes() throws {
         let r = try renderer()
         sf_open_free_play(app)

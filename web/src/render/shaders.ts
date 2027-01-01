@@ -80,10 +80,12 @@ void main() {
     hi = vec2(p.z, max(p.y, p.w) + t);
   } else {
     p = vec4(X(a.x), X(a.y), Y(a.z), a.w * sp);
-    t = max(0.16 * sp, 1.0);
+    t = max(0.1 * sp, 0.8);
+    uv = vec2(a4 * sp, 0.12 * sp); // fall, extra thickness in the middle
     float bend = p.w * 0.75; // furthest point of the curve
-    lo = vec2(p.x, p.z + min(bend, 0.0) - t);
-    hi = vec2(p.y, p.z + max(bend, 0.0) + t);
+    float edge = t + uv.y;
+    lo = vec2(p.x, p.z + min(bend, 0.0) + min(uv.x, 0.0) - edge);
+    hi = vec2(p.y, p.z + max(bend, 0.0) + max(uv.x, 0.0) + edge);
   }
   gl_Position = clip(mix(lo - 1.0, hi + 1.0, c));
 }`
@@ -110,10 +112,11 @@ void main() {
       float f = s * (0.75 + s * (0.75 - 0.5 * s)) - x;
       s = clamp(s - f / (0.75 + s * (1.5 - 1.5 * s)), 0.0, 1.0);
     }
-    float y = p.z + 3.0 * p.w * s * (1.0 - s);
-    float slope = 3.0 * p.w * (1.0 - 2.0 * s) / (w * (0.75 + s * (1.5 - 1.5 * s)));
+    float y = p.z + uv.x * x + 3.0 * p.w * s * (1.0 - s);
+    float slope = uv.x / w + 3.0 * p.w * (1.0 - 2.0 * s) / (w * (0.75 + s * (1.5 - 1.5 * s)));
     float d = abs(q.y - y) / sqrt(1.0 + slope * slope);
-    alpha = clamp(t / 2.0 + 0.5 - d, 0.0, 1.0) * covered(q.x, p.x, p.y);
+    float thick = t + uv.y * 4.0 * s * (1.0 - s);
+    alpha = clamp(thick / 2.0 + 0.5 - d, 0.0, 1.0) * covered(q.x, p.x, p.y);
   }
   result = vec4(color.rgb, color.a * alpha);
 }`

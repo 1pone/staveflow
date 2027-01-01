@@ -39,7 +39,8 @@ enum {
     SF_GLYPH = 0, // a: x, y (baseline), scale
     SF_LINE = 1,  // a: x0, y0, x1, y1, thickness (either vertical or horizontal)
     SF_BEAM = 2,  // a: left x, y, right x, y, thickness (extends down from y)
-    SF_TIE = 3,   // a: x0, x1, y, height of the control points (negative curves up)
+    SF_TIE = 3,   // a: x0, x1, left y, height of the control points (negative curves up),
+                  //    how much lower the right end is
     SF_KIND_MASK = 3,
     SF_TINTED = 4,     // changes colour with playback, see start/end
     SF_LEFT_HAND = 8,  // otherwise right hand

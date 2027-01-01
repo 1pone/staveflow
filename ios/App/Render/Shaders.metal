@@ -101,10 +101,12 @@ vertex StaffOut staff_vertex(uint v [[vertex_id]], uint i [[instance_id]],
     }
     default: {
         o.p = float4(X(p.a[0]), X(p.a[1]), Y(p.a[2]), p.a[3] * u.sp);
-        o.t = max(0.16 * u.sp, 1.0);
+        o.t = max(0.1 * u.sp, 0.8);
+        o.uv = float2(p.a[4] * u.sp, 0.12 * u.sp); // fall, extra thickness in the middle
         float bend = o.p.w * 0.75; // furthest point of the curve
-        lo = float2(o.p.x, o.p.z + min(bend, 0.0) - o.t);
-        hi = float2(o.p.y, o.p.z + max(bend, 0.0) + o.t);
+        float edge = o.t + o.uv.y;
+        lo = float2(o.p.x, o.p.z + min(bend, 0.0) + min(o.uv.x, 0.0) - edge);
+        hi = float2(o.p.y, o.p.z + max(bend, 0.0) + max(o.uv.x, 0.0) + edge);
         break;
     }
     }
@@ -143,10 +145,12 @@ fragment float4 staff_fragment(StaffOut in [[stage_in]], texture2d<float> atlas 
             float f = t * (0.75 + t * (0.75 - 0.5 * t)) - x;
             t = saturate(t - f / (0.75 + t * (1.5 - 1.5 * t)));
         }
-        float y = in.p.z + 3 * in.p.w * t * (1 - t);
-        float slope = 3 * in.p.w * (1 - 2 * t) / (w * (0.75 + t * (1.5 - 1.5 * t)));
+        float y = in.p.z + in.uv.x * x + 3 * in.p.w * t * (1 - t);
+        float slope = in.uv.x / w
+            + 3 * in.p.w * (1 - 2 * t) / (w * (0.75 + t * (1.5 - 1.5 * t)));
         float d = abs(p.y - y) / sqrt(1 + slope * slope);
-        a = saturate(in.t / 2 + 0.5 - d) * covered(p.x, in.p.x, in.p.y);
+        float thick = in.t + in.uv.y * 4 * t * (1 - t);
+        a = saturate(thick / 2 + 0.5 - d) * covered(p.x, in.p.x, in.p.y);
         break;
     }
     }

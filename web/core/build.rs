@@ -7,7 +7,7 @@ use std::path::Path;
 use ttf_parser::{Face, OutlineBuilder};
 
 /// 与 src/engrave.rs 的 MusicFont 相同。
-const RANGES: [(u32, u32); 10] = [
+const RANGES: [(u32, u32); 19] = [
     (0xE000, 0xE000),
     (0xE050, 0xE062),
     (0xE080, 0xE089),
@@ -15,13 +15,26 @@ const RANGES: [(u32, u32); 10] = [
     (0xE1E7, 0xE1E7),
     (0xE240, 0xE249),
     (0xE260, 0xE264),
+    (0xE4A0, 0xE4A5),
+    (0xE4A8, 0xE4A9),
+    (0xE4AC, 0xE4AD),
+    (0xE4C0, 0xE4C1),
     (0xE4E3, 0xE4EA),
     (0xE510, 0xE510),
+    (0xE566, 0xE568),
+    (0xE56C, 0xE56D),
     (0xE880, 0xE889),
+    (0xEAA4, 0xEAA4),
+    (ARPEGGIO, ARPEGGIO),
+    (0xED10, 0xED15),
 ];
+
+/// 琶音的波浪线在字体里是横的，竖过来用。
+const ARPEGGIO: u32 = 0xEAA9;
 
 struct Out {
     k: f32,
+    upright: bool,
     n: u32,
     b: Vec<u8>,
 }
@@ -30,10 +43,14 @@ impl Out {
     fn op(&mut self, kind: u32, v: &[f32]) {
         self.n += 1;
         self.b.extend(kind.to_le_bytes());
-        for i in 0..6 {
-            let s = if i % 2 == 1 { -self.k } else { self.k };
-            self.b
-                .extend((v.get(i).map_or(0.0, |v| v * s)).to_le_bytes());
+        let mut out = [0.0f32; 6];
+        for (o, p) in out.chunks_mut(2).zip(v.chunks(2)) {
+            let (x, y) = (p[0] * self.k, p[1] * self.k);
+            let (x, y) = if self.upright { (0.48 - y, x) } else { (x, y) };
+            o.copy_from_slice(&[x, -y]);
+        }
+        for v in out {
+            self.b.extend(v.to_le_bytes());
         }
     }
 }
@@ -70,6 +87,7 @@ fn main() {
         let mut o = Out {
             // 一个 em 是四个线间距
             k: 4.0 / f32::from(face.units_per_em()),
+            upright: code == ARPEGGIO,
             n: 0,
             b: vec![],
         };
