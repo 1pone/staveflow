@@ -1,4 +1,6 @@
+import AVFoundation
 import CoreMIDI
+import MediaPlayer
 import StaveflowCore
 import SwiftUI
 import UniformTypeIdentifiers
@@ -464,8 +466,137 @@ final class ModelTests: XCTestCase {
         XCTAssertGreaterThan(last, 1.5, "started late or not at all")
         XCTAssertLessThan(last, 2.05)
         XCTAssertEqual(positions, positions.sorted(), "never moves backwards")
-        model.deactivate()
+        model.obey(.pause)
         XCTAssertFalse(model.play.playing)
+        model.close()
+    }
+
+    /// Like a music player: on in the background, shown and controlled by the system.
+    func testPlaysOnInTheBackground() throws {
+        func info(_ k: String) -> Any? { MPNowPlayingInfoCenter.default().nowPlayingInfo?[k] }
+        func rate() -> Double? { info(MPNowPlayingInfoPropertyPlaybackRate) as? Double }
+        func told() -> Double { info(MPNowPlayingInfoPropertyElapsedPlaybackTime) as? Double ?? -1 }
+        model.activate()
+        model.open(1)
+        XCTAssertNil(MPNowPlayingInfoCenter.default().nowPlayingInfo, "nothing was played yet")
+        model.setPlaying(true)
+        XCTAssertEqual(info(MPMediaItemPropertyTitle) as? String, model.pieces[1].title)
+        XCTAssertEqual(info(MPMediaItemPropertyPlaybackDuration) as? Double, model.play.end)
+        XCTAssertNotNil(info(MPMediaItemPropertyArtwork))
+        model.setSpeed(120)
+        XCTAssertEqual(rate(), 1.2)
+
+        model.resign()
+        model.enterBackground()
+        let from = model.clock.pos
+        eventually("moves on without frames") { self.model.clock.pos > from + 1 }
+        XCTAssertTrue(model.play.playing)
+        XCTAssertLessThan(told(), 0.5, "the system counts by itself")
+
+        // Paused from outside: the sound stops a little later, and comes back
+        XCTAssertTrue(model.obey(.toggle))
+        XCTAssertFalse(model.play.playing)
+        XCTAssertEqual(rate(), 0)
+        XCTAssertEqual(told(), model.clock.pos, accuracy: 0.11)
+        XCTAssertTrue(model.audio.running)
+        eventually("silent") { !self.model.audio.running }
+        XCTAssertTrue(model.obey(.seek(10)))
+        XCTAssertEqual(told(), 10)
+        XCTAssertTrue(model.obey(.play))
+        eventually("plays from there") { self.model.clock.pos > 10.5 }
+
+        // Other pieces, as this one: playing or not
+        XCTAssertTrue(model.obey(.next))
+        XCTAssertEqual(info(MPMediaItemPropertyTitle) as? String, model.pieces[2].title)
+        XCTAssertTrue(model.play.playing)
+        eventually("the next one sounds") { self.model.clock.pos > 0.3 && self.model.clock.pos < 3 }
+        XCTAssertTrue(model.obey(.pause) && model.obey(.seek(5)) && model.obey(.previous))
+        XCTAssertEqual(model.clock.pos, 0)
+        XCTAssertEqual(model.play.title, model.pieces[2].title, "back to the start first")
+        for _ in 0..<3 { XCTAssertTrue(model.obey(.previous)) }
+        XCTAssertEqual(info(MPMediaItemPropertyTitle) as? String, model.pieces.last?.title, "round the corner")
+        XCTAssertFalse(model.play.playing)
+
+        // To the end
+        XCTAssertTrue(model.obey(.seek(model.play.end - 0.5)) && model.obey(.play))
+        eventually("ends by itself") { !self.model.play.playing }
+        XCTAssertEqual(rate(), 0)
+        XCTAssertEqual(told(), model.play.end, accuracy: 0.1)
+        XCTAssertTrue(model.audio.running, "rings out")
+
+        model.enterForeground()
+        model.activate()
+        XCTAssertTrue(model.audio.running)
+        model.close()
+        XCTAssertNil(MPNowPlayingInfoCenter.default().nowPlayingInfo)
+        XCTAssertFalse(model.obey(.play))
+        model.enterBackground()
+        XCTAssertFalse(model.audio.running, "other apps have the sound again")
+        XCTAssertFalse(model.inBackground)
+    }
+
+    /// The system's player would take the keys away from the app.
+    func testPlayerWaitsWithKeyboard() {
+        func shown() -> Bool { MPNowPlayingInfoCenter.default().nowPlayingInfo != nil }
+        model.activate()
+        model.open(1)
+        model.setPlaying(true)
+        XCTAssertTrue(shown())
+        model.hasKeyboard = true
+        XCTAssertFalse(shown())
+        model.changed()
+        XCTAssertFalse(shown())
+        model.resign()
+        XCTAssertTrue(shown())
+        XCTAssertTrue(model.obey(.pause))
+        model.activate()
+        XCTAssertFalse(shown())
+        model.setPlaying(true)
+        model.hasKeyboard = false
+        model.changed()
+        XCTAssertTrue(shown())
+        model.close()
+    }
+
+    /// A call, and headphones that are pulled out.
+    func testInterruptions() throws {
+        func post(_ n: Notification.Name, _ u: [String: Any]) {
+            NotificationCenter.default.post(name: n, object: AVAudioSession.sharedInstance(), userInfo: u)
+            RunLoop.main.run(until: Date() + 0.1)
+        }
+        func call(_ type: AVAudioSession.InterruptionType, _ more: [String: Any] = [:]) {
+            post(AVAudioSession.interruptionNotification, [AVAudioSessionInterruptionTypeKey: type.rawValue].merging(more) { $1 })
+        }
+        let resume = [AVAudioSessionInterruptionOptionKey: AVAudioSession.InterruptionOptions.shouldResume.rawValue]
+        model.activate()
+        model.open(4)
+        model.setPlaying(true)
+        model.resign()
+        model.enterBackground()
+        call(.began)
+        XCTAssertFalse(model.play.playing)
+        RunLoop.main.run(until: Date() + 1)
+        call(.ended, resume)
+        XCTAssertTrue(model.play.playing, "goes on after the call")
+        call(.began)
+        call(.ended)
+        XCTAssertFalse(model.play.playing, "not asked to go on")
+
+        model.setPlaying(true)
+        call(.began)
+        model.setPlaying(false)
+        call(.ended, resume)
+        XCTAssertFalse(model.play.playing, "paused by hand meanwhile")
+
+        model.setPlaying(true)
+        call(.began, [AVAudioSessionInterruptionReasonKey: AVAudioSession.InterruptionReason.appWasSuspended.rawValue])
+        XCTAssertTrue(model.play.playing, "old news")
+        post(AVAudioSession.routeChangeNotification,
+             [AVAudioSessionRouteChangeReasonKey: AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue])
+        XCTAssertFalse(model.play.playing, "no sound from the speaker instead")
+        model.enterForeground()
+        model.activate()
+        model.close()
     }
 
     func testFileTypesBelongToTheApp() {

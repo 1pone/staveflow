@@ -52,7 +52,7 @@ struct OfficialPiece: Identifiable, Equatable {
 
 /// What the controls show while a score plays; only published when something changes.
 struct PlayInfo: Equatable {
-    var title = ""
+    var title = "", composer = ""
     var playing = false
     var measure = 0, measures = 0
     var bpm = 0, speed = 100
@@ -101,6 +101,8 @@ final class AppModel: ObservableObject {
         didSet { if oldValue, !searching { DispatchQueue.main.async { self.takeKeys() } } }
     }
     @Published private(set) var play = PlayInfo()
+    /// Counts the pieces that were opened: each needs its own stage.
+    @Published private(set) var opened = 0
     @Published private(set) var free = FreeInfo()
     @Published private(set) var volume = 80
     @Published private(set) var devices: [String] = []
@@ -125,7 +127,9 @@ final class AppModel: ObservableObject {
     struct OfficialJob: Equatable { var id: String, done: Double }
     @Published private(set) var officialJob: OfficialJob?
     /// A computer keyboard is attached: its keys are printed on the piano.
-    @Published var hasKeyboard = false
+    @Published var hasKeyboard = false {
+        didSet { if hasKeyboard, !oldValue, active { nowPlaying.clear() } }
+    }
     /// The controls under a score are folded away, which leaves more room for the staff.
     @Published var folded = UserDefaults.standard.bool(forKey: "controlsFolded") {
         didSet { UserDefaults.standard.set(folded, forKey: "controlsFolded") }
@@ -160,15 +164,27 @@ final class AppModel: ObservableObject {
 
     let home: String
     let app: OpaquePointer
-    private let audio: AudioOutput
+    let audio: AudioOutput
     private let midi: MIDIInput
     private var toastTimer: Timer?
     private var download: SoundDownload?
     private var listDownload: SoundDownload?
     private var pieceDownload: SoundDownload?
+    private let nowPlaying = NowPlaying()
+    /// Index of the open piece.
+    private var current = 0
+    /// The open piece has been played, so the system shows it in its player.
+    private var started = false
+    /// The app has the attention of the user; not under Control Center, for one.
+    private var active = true
+    /// No frames are drawn. This timer moves the music along instead.
+    private var heart: Timer?
+    var inBackground: Bool { heart != nil }
+    private var resting: DispatchWorkItem?
     private var resumeLater = false
     private var typing: [Int: UInt8] = [:]
     private var shownPos = -1.0
+    private var scrubbing = false
 
     init() throws {
         home = Storage.home()
@@ -191,14 +207,15 @@ final class AppModel: ObservableObject {
         if let s = sf_sound_problem(app) { say(Self.take(s), bad: true) }
         audio.onInterrupt = { [weak self] mayResume in
             guard let self else { return }
-            resumeLater = mayResume && play.playing
+            let later = mayResume && (play.playing || resumeLater)
             setPlaying(false)
+            resumeLater = later
         }
         audio.onResume = { [weak self] in
             guard let self, resumeLater else { return }
-            resumeLater = false
             setPlaying(true)
         }
+        nowPlaying.onCommand = { [weak self] in self?.obey($0) ?? false }
         audio.onError = { [weak self] in
             self?.say(tr("No sound: ", "无法发声：") + $0, bad: true)
         }
@@ -222,13 +239,93 @@ final class AppModel: ObservableObject {
         return String(cString: s)
     }
 
-    func activate() { audio.start() }
+    func activate() {
+        active = true
+        if hasKeyboard { nowPlaying.clear() }
+        resting?.cancel()
+        // Starting again would disturb what is playing
+        if audio.running { audio.measure() } else { audio.start() }
+    }
 
-    /// In the background nothing is visible, so nothing plays either.
-    func deactivate() {
-        setPlaying(false)
+    func resign() {
+        active = false
         releaseAll()
-        audio.stop()
+        changed()
+        rest()
+    }
+
+    /// A piece that has been started behaves like one in any music player: it plays on, or waits
+    /// for the button on the lock screen. Otherwise the sound is given back to other apps.
+    func enterBackground() {
+        active = false
+        releaseAll()
+        guard started else {
+            audio.stop()
+            return
+        }
+        heart?.invalidate()
+        let t = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in self?.changed() }
+        RunLoop.main.add(t, forMode: .common)
+        heart = t
+        rest()
+    }
+
+    func enterForeground() {
+        heart?.invalidate()
+        heart = nil
+        if !audio.running { audio.start() }
+        changed()
+    }
+
+    /// While the app is not in front and nothing plays, the sound stops altogether: the system
+    /// takes silence for music and would show the wrong button, and the app could not sleep.
+    private func rest() {
+        resting?.cancel()
+        guard !active, started, !play.playing, audio.running else { return }
+        let w = DispatchWorkItem { [weak self] in
+            guard let self, !active, !play.playing else { return }
+            audio.pause()
+        }
+        resting = w
+        // The last notes ring out
+        DispatchQueue.main.asyncAfter(deadline: .now() + (clock.pos >= play.end ? 3 : 0.8), execute: w)
+    }
+
+    /// From the lock screen, Control Center or headphones.
+    func obey(_ c: NowPlaying.Command) -> Bool {
+        guard screen == .play else { return false }
+        switch c {
+        case .play: return start()
+        case .pause: setPlaying(false)
+        case .toggle: if play.playing { setPlaying(false) } else { return start() }
+        case .next: return skip(1)
+        case .previous:
+            // As everywhere: back to the start first
+            if clock.pos > 3 { toStart() } else { return skip(-1) }
+        case .seek(let s): sf_seek(app, s); changed()
+        }
+        return true
+    }
+
+    private func start() -> Bool {
+        setPlaying(true)
+        if !audio.running { setPlaying(false) }
+        return play.playing
+    }
+
+    /// The next piece (or the one before) of the same folder, and from the last one to the first.
+    /// It goes on as this one was: playing or not, full screen or not.
+    private func skip(_ d: Int) -> Bool {
+        guard pieces.indices.contains(current) else { return false }
+        let list = pieces.indices.filter { pieces[$0].folder == pieces[current].folder }
+        guard let at = list.firstIndex(of: current) else { return false }
+        let was = (playing: play.playing, reading: reading)
+        open(list[(at + d + list.count) % list.count])
+        started = true
+        if was.reading { openReader() }
+        if was.playing { return start() }
+        publish()
+        return true
     }
 
     func say(_ text: String, bad: Bool = false) {
@@ -639,7 +736,11 @@ final class AppModel: ObservableObject {
         guard pieces.indices.contains(i), sf_open(app, i) else { return }
         reveal(i)
         typing = [:]
-        play = PlayInfo(title: pieces[i].title)
+        current = i
+        opened += 1
+        leave()
+        play = PlayInfo(title: pieces[i].title, composer: pieces[i].composer)
+        clock.pos = 0
         shownPos = -1
         reading = false
         screen = .play
@@ -649,6 +750,7 @@ final class AppModel: ObservableObject {
 
     func openFree() {
         sf_open_free_play(app)
+        leave()
         typing = [:]
         screen = .free
         audio.measure()
@@ -657,15 +759,24 @@ final class AppModel: ObservableObject {
 
     func close() {
         sf_close(app)
+        leave()
         typing = [:]
         screen = .library
         reading = false
         UIApplication.shared.isIdleTimerDisabled = false
     }
 
+    /// The piece that was open is no longer what this device plays.
+    private func leave() {
+        started = false
+        resumeLater = false
+        scrubbing = false
+        nowPlaying.clear()
+    }
+
     /// Something happened outside the frame loop.
     func changed() {
-        if let wakeStage { wakeStage() } else { sf_update(app, CACurrentMediaTime(), 0) }
+        if inBackground { sf_update(app, CACurrentMediaTime(), audio.latency) } else if let wakeStage { wakeStage() } else { sf_update(app, CACurrentMediaTime(), 0) }
         // Right away, not with the next frame: two quick taps must both count
         publish()
     }
@@ -681,17 +792,27 @@ final class AppModel: ObservableObject {
         var s = SFPlayState()
         if sf_play_state(app, &s) {
             let p = PlayInfo(
-                title: play.title, playing: s.playing, measure: Int(s.measure), measures: Int(s.measure_count),
+                title: play.title, composer: play.composer, playing: s.playing, measure: Int(s.measure), measures: Int(s.measure_count),
                 bpm: Int(s.bpm.rounded()), speed: Int((s.speed * 100).rounded()), window: s.window,
                 muteRight: s.mute_right, muteLeft: s.mute_left, metronome: s.metronome, loop: Int(s.loop),
                 loopStart: s.loop_start, loopEnd: s.loop_end, end: s.end)
-            if p.playing != play.playing { keepAwake(p.playing) }
+            let turned = p.playing != play.playing
+            if turned { keepAwake(p.playing) }
             if p != play { play = p }
             // The bar moves a few points per second at most; ten updates are plenty
             if abs(s.pos - shownPos) >= 0.1 || !s.playing && s.pos != shownPos {
                 shownPos = s.pos
                 clock.pos = s.pos
             }
+            if p.playing { started = true }
+            // When the system sets up its player, that takes the focus of a hardware keyboard away
+            // from the app until the screen is touched (iOS 17). So with a keyboard this waits
+            // until the app is left, by when the player is needed.
+            if started, !scrubbing, nowPlaying.shown || !active || !hasKeyboard {
+                nowPlaying.show(.init(title: p.title, composer: p.composer, length: p.end),
+                                pos: s.pos, speed: s.speed, playing: p.playing)
+            }
+            if turned { rest() }
         }
         var r = SFReading()
         if reading, sf_reading(app, &r) {
@@ -750,6 +871,7 @@ final class AppModel: ObservableObject {
     // MARK: Playback
 
     func setPlaying(_ on: Bool) {
+        resumeLater = false
         if on, !audio.running { audio.start() }
         sf_play(app, on)
         changed()
@@ -767,10 +889,10 @@ final class AppModel: ObservableObject {
         sf_set_volume(app, Int32(v))
         volume = Int(sf_volume(app))
     }
-    func beginScrub() { sf_scrub_begin(app); changed() }
+    func beginScrub() { scrubbing = true; sf_scrub_begin(app); changed() }
     func scrub(to s: Double) { sf_scrub_to(app, s); changed() }
     func scrub(toX x: Float) { sf_scrub_to_x(app, x); changed() }
-    func endScrub() { sf_scrub_end(app); changed() }
+    func endScrub() { scrubbing = false; sf_scrub_end(app); changed() }
 
     // MARK: Playing by hand
 

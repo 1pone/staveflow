@@ -13,7 +13,7 @@ struct ReadView: View {
     var body: some View {
         GeometryReader { g in
             VStack(spacing: 0) {
-                strip(roomy: g.size.width >= 600).padding(.horizontal, 8)
+                strip(roomy: g.size.width >= 600).padding(.horizontal, 14)
                 Sheet(model: model).ignoresSafeArea(edges: .bottom)
             }
         }
@@ -23,10 +23,19 @@ struct ReadView: View {
 
     private func strip(roomy: Bool) -> some View {
         HStack(spacing: roomy ? 10 : 2) {
-            IconButton(symbol: "arrow.down.right.and.arrow.up.left", label: tr("Leave full screen", "退出全屏"), size: 15) {
-                model.closeReader()
+            Button { model.togglePlay() } label: {
+                Image(systemName: p.playing ? "pause.fill" : "play.fill")
+                    .font(.system(size: 15))
+                    .foregroundColor(.back)
+                    .frame(width: 48, height: 28)
+                    .background(Capsule().fill(Color.accent))
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
             }
-            .accessibilityIdentifier("unread")
+            .buttonStyle(.plain)
+            .accessibilityLabel(p.playing ? tr("Pause", "暂停") : tr("Play", "播放"))
+            .accessibilityIdentifier("play")
+            .padding(.trailing, roomy ? 0 : 6)
             if roomy { Text(p.title).fontWeight(.semibold).lineLimit(1).layoutPriority(-1) }
             Button { showJump = true } label: {
                 Text(roomy ? tr("Measure \(p.measure + 1)/\(p.measures)", "小节 \(p.measure + 1)/\(p.measures)")
@@ -66,18 +75,11 @@ struct ReadView: View {
             .accessibilityIdentifier("paged")
             IconButton(symbol: "slider.horizontal.3", label: tr("More", "更多"), size: 16) { showMore = true }
                 .popover(isPresented: $showMore) { more.smallSheet(short: height == .compact) }
-            Button { model.togglePlay() } label: {
-                Image(systemName: p.playing ? "pause.fill" : "play.fill")
-                    .font(.system(size: 15))
-                    .foregroundColor(.back)
-                    .frame(width: 48, height: 28)
-                    .background(Capsule().fill(Color.accent))
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
+            // Where the button that opened the full screen was
+            IconButton(symbol: "arrow.down.right.and.arrow.up.left", label: tr("Leave full screen", "退出全屏"), size: 15) {
+                model.closeReader()
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(p.playing ? tr("Pause", "暂停") : tr("Play", "播放"))
-            .accessibilityIdentifier("play")
+            .accessibilityIdentifier("unread")
         }
         .font(.system(size: 14))
         .frame(height: 44)

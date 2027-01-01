@@ -47,6 +47,13 @@ final class AudioOutput {
         measure()
     }
 
+    /// Silence, while this stays the app that the system's player belongs to.
+    func pause() {
+        wanted = false
+        running = false
+        engine.pause()
+    }
+
     func stop() {
         wanted = false
         running = false
@@ -85,12 +92,16 @@ final class AudioOutput {
         let type = (n.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt).flatMap(AVAudioSession.InterruptionType.init)
         let options = AVAudioSession.InterruptionOptions(
             rawValue: n.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0)
+        // Told late, when the app wakes up again: by then a command from the lock screen may have
+        // started the sound
+        if n.userInfo?[AVAudioSessionInterruptionReasonKey] as? UInt
+            == AVAudioSession.InterruptionReason.appWasSuspended.rawValue { return }
         DispatchQueue.main.async { [self] in
             if type == .began {
                 running = false
                 onInterrupt(true)
-            } else if wanted {
-                start()
+            } else {
+                if wanted { start() }
                 if options.contains(.shouldResume) { onResume() }
             }
         }

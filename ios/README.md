@@ -55,13 +55,15 @@ If you look elsewhere while the piece plays, the score stays where you put it; *
 
 ![Free play, with the letters of a computer keyboard on the piano](../docs/ipad-free-play.png)
 
+**In the background.** A piece plays on when you lock the screen or change to another app. The lock screen, Control Center and the Dynamic Island show what is playing, with play and pause, the position, and the previous and next piece of the same folder; the buttons of headphones work too. Playback pauses for a call and goes on afterwards, and pauses when headphones are unplugged. Going back to the library ends it. At the end of a piece it stops; the next one does not start by itself.
+
 **MIDI keyboards** are found when you connect them, with velocity and the sustain pedal.
 
-**Computer keyboards** use the [same keys as the terminal version](../README.md#usage), except `g` and `b`. In free play, ↑ ↓ change the volume, PgUp / PgDn the tempo, and Backspace clears the notes.
+**Computer keyboards** use the [same keys as the terminal version](../README.md#usage), except `g` and `b`. While one is connected, the buttons of headphones work only when the app is not in front. In free play, ↑ ↓ change the volume, PgUp / PgDn the tempo, and Backspace clears the notes.
 
 ## Good to know
 
-- Playback stops when you leave the app or lock the screen.
+- Free play falls silent when you leave the app, and so does a piece you have not started.
 - Installed from a .deb, the app shares its library with the command line version: a score deleted in one is gone from the other, and folders and edits are the same in both. Scores are in `~/Library/Application Support/staveflow`, inside the jailbreak root on roothide.
 - Installed from the .ipa, scores are in the app's Documents folder, which the Files app shows.
 - The [limits of the staff](../README.md#known-limitations) are those of the terminal version.

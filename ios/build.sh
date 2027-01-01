@@ -61,10 +61,6 @@ device() {
 
 run_tests() {
   xcode test build -target StaveflowTests -target StaveflowUITests -sdk iphonesimulator -configuration Debug
-  # The tests make a virtual MIDI keyboard, which iOS only allows with this background mode
-  local app=$out/products/Debug-iphonesimulator/Staveflow.app
-  plutil -replace UIBackgroundModes -json '["audio"]' "$app/Info.plist"
-  codesign -f -s - --preserve-metadata=entitlements "$app" 2> /dev/null
   tools/test.sh "$@"
 }
 

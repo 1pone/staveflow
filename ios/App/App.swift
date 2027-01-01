@@ -50,9 +50,10 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     }
 
     func scene(_ scene: UIScene, openURLContexts urls: Set<UIOpenURLContext>) { open(urls) }
-    func sceneWillEnterForeground(_ scene: UIScene) { try? Self.model.get().activate() }
-    func sceneDidEnterBackground(_ scene: UIScene) { try? Self.model.get().deactivate() }
-    func sceneWillResignActive(_ scene: UIScene) { try? Self.model.get().releaseAll() }
+    func sceneWillEnterForeground(_ scene: UIScene) { try? Self.model.get().enterForeground() }
+    func sceneDidEnterBackground(_ scene: UIScene) { try? Self.model.get().enterBackground() }
+    func sceneDidBecomeActive(_ scene: UIScene) { try? Self.model.get().activate() }
+    func sceneWillResignActive(_ scene: UIScene) { try? Self.model.get().resign() }
 }
 
 /// For screenshots and measurements: -open <n>, -free, -seek <s>, -play, -perf, -sounds, -official, -lang en|zh, -folded yes|no,

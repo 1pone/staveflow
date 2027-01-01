@@ -52,7 +52,10 @@ class FrameView: UIView {
     private final class Weak: NSObject {
         weak var view: FrameView?
         init(_ v: FrameView) { view = v }
-        @objc func frame(_ l: CADisplayLink) { view?.frame(l) }
+        @objc func frame(_ l: CADisplayLink) {
+            // Apps may not draw there
+            if view?.model.inBackground == true { l.isPaused = true } else { view?.frame(l) }
+        }
     }
 
     func frame(_ l: CADisplayLink) {}

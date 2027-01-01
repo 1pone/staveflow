@@ -10,6 +10,7 @@ for (path, side) in [
     ("ios/App/Icons/AppIcon60x60@3x.png", 180),
     ("ios/App/Icons/AppIcon76x76@2x~ipad.png", 152),
     ("ios/App/Icons/AppIcon83.5x83.5@2x~ipad.png", 167),
+    ("ios/App/Icons/Cover.png", 600), // for the system's player
     ("web/public/icon-192.png", 192),
     ("web/public/icon-512.png", 512),
 ] {

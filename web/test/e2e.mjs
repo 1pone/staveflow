@@ -279,7 +279,10 @@ const tests = {
     assert.equal((await state(p)).play.speed, 95)
 
     // Out of the score, then out of the piece; how it was read is remembered
+    const middle = async (k) => { const b = await p.locator(id(k)).boundingBox(); return b.x + b.width / 2 }
+    const out = await middle('unread')
     await p.locator(id('unread')).click()
+    near(await middle('read'), out, 1, 'the way out is where the way in was')
     assert.deepEqual([(await state(p)).reading, (await state(p)).play.playing], [false, true])
     assert.equal(await p.evaluate(() => !!document.fullscreenElement), false)
     await p.keyboard.press('f')

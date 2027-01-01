@@ -115,10 +115,13 @@ final class FlowTests: XCTestCase {
         sleep(1) // the rotation
         app.buttons["piece-4"].tap()
         XCTAssertTrue(app.buttons["read"].waitForExistence(timeout: 5))
+        let corner = app.buttons["read"].frame
         app.buttons["read"].tap()
         let reader = app.otherElements["reader"], follow = app.buttons["follow"], paged = app.buttons["paged"]
         XCTAssertTrue(reader.waitForExistence(timeout: 3))
         XCTAssertFalse(app.otherElements["stage"].exists)
+        XCTAssertEqual(app.buttons["unread"].frame.midX, corner.midX, accuracy: 1, "the way out is where the way in was")
+        XCTAssertEqual(app.buttons["unread"].frame.midY, corner.midY, accuracy: 1)
         func at(_ x: Double, _ y: Double) -> XCUICoordinate { reader.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y)) }
         if paged.label.hasPrefix("Scrolling") { paged.tap() }
 
@@ -175,6 +178,33 @@ final class FlowTests: XCTestCase {
         XCTAssertTrue(paged.label.hasPrefix("Scrolling"), paged.label)
         paged.tap()
         app.buttons["unread"].tap()
+        app.buttons["back"].tap()
+        XCTAssertTrue(app.buttons["piece-0"].waitForExistence(timeout: 3))
+    }
+
+    func testPlayingOnBehindOtherApps() throws {
+        app.launch()
+        app.buttons["piece-4"].tap()
+        XCTAssertTrue(app.buttons["play"].waitForExistence(timeout: 5))
+        app.buttons["play"].tap()
+        XCUIDevice.shared.press(.home)
+        sleep(12)
+        app.activate()
+        sleep(1) // a tap while the window still grows would miss
+        XCTAssertEqual(app.buttons["play"].label, "Pause", "still playing")
+        XCTAssertGreaterThan(measure(), 2)
+        app.buttons["play"].tap()
+        XCTAssertEqual(app.buttons["play"].label, "Play")
+        let here = measure()
+        XCUIDevice.shared.press(.home)
+        sleep(4)
+        app.activate()
+        sleep(1)
+        XCTAssertEqual(app.buttons["play"].label, "Play")
+        XCTAssertEqual(measure(), here)
+        app.buttons["play"].tap()
+        sleep(1)
+        XCTAssertEqual(app.buttons["play"].label, "Pause")
         app.buttons["back"].tap()
         XCTAssertTrue(app.buttons["piece-0"].waitForExistence(timeout: 3))
     }
@@ -487,6 +517,13 @@ final class FlowTests: XCTestCase {
         XCTAssertEqual(app.buttons["play"].label, "Pause")
         app.typeKey("1", modifierFlags: [])
         XCTAssertTrue(app.buttons["Right muted"].exists)
+        // Nor does the system's player keep the keys after the app was left
+        XCUIDevice.shared.press(.home)
+        sleep(2)
+        app.activate()
+        sleep(1)
+        app.typeKey("1", modifierFlags: [])
+        XCTAssertFalse(app.buttons["Right muted"].exists)
         app.typeKey("q", modifierFlags: []) // XCTest does not deliver Escape; this does the same
         XCTAssertTrue(app.buttons["piece-0"].waitForExistence(timeout: 5))
         app.typeKey("f", modifierFlags: [])

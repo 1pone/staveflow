@@ -13,7 +13,8 @@ export const Read = ({ model, stage, width }: { model: Model; stage: Stage; widt
   return (
     <main className="screen reading">
       <header className={roomy ? 'roomy' : ''}>
-        <IconButton icon="shrink" size={18} id="unread" label={tr('Leave full screen', '退出全屏')} onClick={() => model.closeReader()} />
+        <button className="play-button" data-id="play" aria-label={p.playing ? tr('Pause', '暂停') : tr('Play', '播放')}
+          onClick={() => model.togglePlay()}><Icon name={p.playing ? 'pause' : 'play'} size={20} /></button>
         {roomy && <h1>{p.title}</h1>}
         <Popover label={tr('Go to measure', '跳到小节')} button={(open) => (
           <button className="measure num" data-id="measure" onClick={open}>
@@ -47,8 +48,8 @@ export const Read = ({ model, stage, width }: { model: Model; stage: Stage; widt
             <IconButton icon="metronome" size={22} label={tr('Metronome', '节拍器')} on={p.metronome} onClick={() => model.toggleMetronome()} />
           </div>
         </Popover>
-        <button className="play-button" data-id="play" aria-label={p.playing ? tr('Pause', '暂停') : tr('Play', '播放')}
-          onClick={() => model.togglePlay()}><Icon name={p.playing ? 'pause' : 'play'} size={20} /></button>
+        {/* Where the button that opened the full screen was */}
+        <IconButton icon="shrink" size={18} id="unread" label={tr('Leave full screen', '退出全屏')} onClick={() => model.closeReader()} />
       </header>
       <StageView stage={stage} label={readPaged
         ? tr(`Score of “${p.title}” in pages. Tap a note to go there, tap the sides or swipe to turn.`,
