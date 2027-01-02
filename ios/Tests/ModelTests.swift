@@ -258,6 +258,65 @@ final class ModelTests: XCTestCase {
         model.close()
     }
 
+    /// The switch is there with a keyboard only; then the cursor and the pages go where it plays.
+    func testTheScoreFollowsAMIDIKeyboard() throws {
+        var client = MIDIClientRef(), source = MIDIEndpointRef()
+        MIDIClientCreateWithBlock("Test" as CFString, &client, nil)
+        defer { MIDIClientDispose(client) }
+        XCTAssertEqual(MIDISourceCreateWithProtocol(client, "Virtual Keyboard" as CFString, ._1_0, &source), noErr)
+        eventually("the keyboard is found") { model.devices.contains("Virtual Keyboard") }
+        if model.listening { model.toggleListening() }
+        defer { if model.listening { model.toggleListening() } }
+        model.setPaged(true)
+        model.open(2)
+        XCTAssertTrue(model.keyDown(.char("f"), code: 1))
+        let view = ReaderView(model: model, renderer: try XCTUnwrap(Stage.renderer))
+        window = UIWindow(frame: CGRect(x: 0, y: 0, width: 400, height: 170))
+        view.frame = window.bounds
+        window.addSubview(view)
+        window.isHidden = false
+        view.layoutIfNeeded()
+        view.arrange()
+        model.changed()
+        func play(_ notes: [UInt32]) {
+            for k in notes {
+                var list = MIDIEventList()
+                let p = MIDIEventListInit(&list, ._1_0), words: [UInt32] = [0x2090_0050 | k << 8, 0x2080_0000 | k << 8]
+                _ = MIDIEventListAdd(&list, MemoryLayout<MIDIEventList>.size, p, 0, words.count, words)
+                MIDIReceivedEventList(source, &list)
+                RunLoop.main.run(until: Date() + 0.12)
+            }
+        }
+        let bars: [[UInt32]] = [[74, 67, 69, 71, 72], [74, 67, 67], [76, 72, 74, 76, 78], [79, 67, 67],
+                                [72, 74, 72, 71, 69], [71, 72, 71, 69, 67]]
+        play(bars[0] + bars[1])
+        XCTAssertEqual(model.play.measure, 0, "off until it is switched on")
+        XCTAssertTrue(model.keyDown(.char("k"), code: 1))
+        for (i, notes) in bars.enumerated() {
+            play(notes)
+            eventually("bar \(i)") { model.play.measure == i }
+        }
+        XCTAssertGreaterThan(model.read.page, 0, "the pages were turned")
+        // How the switch looks, from the smallest screen to an iPad
+        for width in [320, 375, 834] {
+            let host = UIHostingController(rootView: ReadView(model: model))
+            host.overrideUserInterfaceStyle = .dark
+            window = UIWindow(frame: CGRect(x: 0, y: 0, width: width, height: 300))
+            window.windowScene = UIApplication.shared.connectedScenes.first as? UIWindowScene
+            window.rootViewController = host
+            window.isHidden = false
+            RunLoop.main.run(until: Date() + 0.3)
+            guard let dir = ProcessInfo.processInfo.environment["RENDER_OUT"] else { continue }
+            let picture = UIGraphicsImageRenderer(bounds: window.bounds).pngData { _ in
+                window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+            }
+            try picture.write(to: URL(fileURLWithPath: dir).appendingPathComponent("listen-\(width).png"))
+        }
+        XCTAssertTrue(try AppModel().listening, "remembered")
+        MIDIEndpointDispose(source)
+        model.close()
+    }
+
     private final class Finger: UITouch {
         var at = CGPoint.zero
         override func location(in view: UIView?) -> CGPoint { at }

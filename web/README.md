@@ -48,6 +48,8 @@ The first visit downloads the piano sound (about 7 MB compressed). After that th
 
 If you look elsewhere while the piece plays, the score stays where you put it; *Back to the cursor* follows the music again. Click a note to go there. Pinch, or hold Ctrl and turn the mouse wheel, to change the size. Speed, volume and metronome are under *More*. With a mouse the browser goes full screen as well, and Esc leaves it. Bluetooth pedals that send arrow or page keys turn the pages.
 
+**Following your playing.** Click the button with the piano keys and allow access to the MIDI keyboard. Play on from the cursor, or click the note where you start; the cursor then stays with you, and the page turns as you play its last note, so your hands stay on the keys. It listens while the piece itself is paused. Either hand alone is enough. Wrong notes and repeated measures are fine: when you go back or start somewhere else, it finds you again after a few notes. Before it turns to another page it waits for several notes that fit, and a page you turned yourself stays. Where the score has the same music in several places, it takes the nearest one; click a note to correct it.
+
 **Free play.** Play with the mouse, your fingers, or a computer or MIDI keyboard. For MIDI, click *Connect MIDI keyboard* and allow access; velocity and the sustain pedal work.
 
 **Keys** are the [same as in the terminal version](../README.md#usage), except `g` and `b`. In free play, ↑ ↓ change the volume, PgUp / PgDn the tempo, and Backspace clears the notes.

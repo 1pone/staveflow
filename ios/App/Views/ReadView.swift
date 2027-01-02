@@ -13,7 +13,7 @@ struct ReadView: View {
     var body: some View {
         GeometryReader { g in
             VStack(spacing: 0) {
-                strip(roomy: g.size.width >= 600).padding(.horizontal, 14)
+                strip(width: g.size.width).padding(.horizontal, 14)
                 Sheet(model: model).ignoresSafeArea(edges: .bottom)
             }
         }
@@ -21,8 +21,11 @@ struct ReadView: View {
         .onChange(of: height) { _ in (showJump, showMore) = (false, false) }
     }
 
-    private func strip(roomy: Bool) -> some View {
-        HStack(spacing: roomy ? 10 : 2) {
+    private func strip(width: CGFloat) -> some View {
+        let roomy = width >= 600
+        // No room for every button at once
+        let tight = width < 340 && !model.devices.isEmpty
+        return HStack(spacing: roomy ? 10 : 2) {
             Button { model.togglePlay() } label: {
                 Image(systemName: p.playing ? "pause.fill" : "play.fill")
                     .font(.system(size: 15))
@@ -68,13 +71,15 @@ struct ReadView: View {
                 .accessibilityLabel(tr("Back to the cursor", "回到游标"))
                 .accessibilityIdentifier("follow")
             }
-            IconButton(symbol: model.readPaged ? "book" : "scroll", label: model.readPaged
-                ? tr("Pages; change to scrolling", "翻页，点按改为滚动") : tr("Scrolling; change to pages", "滚动，点按改为翻页"), size: 16) {
-                model.setPaged(!model.readPaged)
+            if !model.devices.isEmpty {
+                IconButton(symbol: "pianokeys", label: tr("Follow my playing", "跟谱"), on: model.listening, size: 16) {
+                    model.toggleListening()
+                }
+                .accessibilityIdentifier("listen")
             }
-            .accessibilityIdentifier("paged")
+            if !tight { paged }
             IconButton(symbol: "slider.horizontal.3", label: tr("More", "更多"), size: 16) { showMore = true }
-                .popover(isPresented: $showMore) { more.smallSheet(short: height == .compact) }
+                .popover(isPresented: $showMore) { more(tight: tight).smallSheet(short: height == .compact) }
             // Where the button that opened the full screen was
             IconButton(symbol: "arrow.down.right.and.arrow.up.left", label: tr("Leave full screen", "退出全屏"), size: 15) {
                 model.closeReader()
@@ -85,7 +90,15 @@ struct ReadView: View {
         .frame(height: 44)
     }
 
-    private var more: some View {
+    private var paged: some View {
+        IconButton(symbol: model.readPaged ? "book" : "scroll", label: model.readPaged
+            ? tr("Pages; change to scrolling", "翻页，点按改为滚动") : tr("Scrolling; change to pages", "滚动，点按改为翻页"), size: 16) {
+            model.setPaged(!model.readPaged)
+        }
+        .accessibilityIdentifier("paged")
+    }
+
+    private func more(tight: Bool) -> some View {
         VStack(alignment: .leading, spacing: 18) {
             Stepping(name: tr("Size", "谱面大小"), value: "\(Int((model.readSize * 100).rounded()))%", reset: { model.setZoom(1) }) {
                 model.zoom($0)
@@ -97,6 +110,7 @@ struct ReadView: View {
             HStack(spacing: 12) {
                 Button(tr("Back to start", "回到开头")) { model.toStart() }
                 Spacer()
+                if tight { paged }
                 IconButton(symbol: "metronome", label: tr("Metronome", "节拍器"), on: p.metronome) { model.toggleMetronome() }
             }
         }

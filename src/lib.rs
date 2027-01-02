@@ -8,6 +8,7 @@ mod dynamics_draw;
 pub mod engrave;
 #[cfg(feature = "terminal")]
 mod fetch;
+pub mod follow;
 #[cfg(feature = "terminal")]
 pub mod gfx;
 pub mod import_midi;

@@ -318,6 +318,8 @@ export class Core {
   readTurn(d: number, line: boolean) { this.f.sf_read_turn(this.app, d, +line) }
   readDrag(dy: number) { this.f.sf_read_drag(this.app, dy) }
   readRelease(speed: number) { this.f.sf_read_release(this.app, speed) }
+  /** Whether the cursor goes where the user plays. */
+  readListen(on: boolean) { this.f.sf_read_listen(this.app, +on) }
   readFollow() { this.f.sf_read_follow(this.app) }
   readTap(x: number, y: number) { return !!this.f.sf_read_tap(this.app, x, y) }
 
