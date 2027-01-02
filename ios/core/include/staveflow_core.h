@@ -104,6 +104,8 @@ bool sf_language_save(const char *home);
 const uint8_t *sf_font_data(size_t *length);
 // Edwin Italic, for the glyphs below U+0100: words such as cresc.
 const uint8_t *sf_text_font_data(size_t *length);
+// Edwin Bold, for the glyphs from U+F000 to U+F0FF: headings such as Lento. Take away 0xF000.
+const uint8_t *sf_bold_font_data(size_t *length);
 
 // ---- Library ----
 

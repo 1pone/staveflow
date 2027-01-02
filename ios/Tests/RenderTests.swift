@@ -178,6 +178,12 @@ final class RenderTests: XCTestCase {
         try drawMarks("dynamics", Set([0xE520, 0xE52C, 0xE522] + "cres.".unicodeScalars.map(\.value)))
     }
 
+    func testPedalMarksAndHeadingsAreDrawn() throws {
+        // Ped. and the star, "rit.", and "Lento" in bold
+        let letters = "rit.".unicodeScalars.map(\.value) + "Lento".unicodeScalars.map { $0.value + MusicFont.bold }
+        try drawMarks("words", Set([0xE650, 0xE655] + letters))
+    }
+
     private func drawMarks(_ name: String, _ glyphs: Set<UInt32>) throws {
         let r = try renderer()
         let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()

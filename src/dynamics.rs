@@ -1,4 +1,5 @@
 //! 力度：p、f、sf 这些字，渐强渐弱的楔形，cresc.、dim. 这些文字。这里管读取和演奏，画在 dynamics_draw。
+//! rit.、dolce 这些和强弱无关的文字、踏板记号也从这里过，只画出来，不影响演奏。
 
 use crate::score::{Measure, Note, TPQ};
 use std::collections::HashMap;
@@ -20,6 +21,18 @@ pub enum Kind {
     /// 楔形或文字后面的虚线，同一个编号的两头是一条
     Open(u32, Sweep),
     Close(u32),
+    /// 和强弱无关的文字，如 rit.；true 是 Lento 这样的标题
+    Say(String, bool),
+    /// 踏板记号；true 画成线，不写 Ped. 和星号
+    Pedal(Foot, bool),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Foot {
+    Down,
+    Up,
+    /// 抬起来马上再踩
+    Again,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,6 +40,8 @@ pub enum Sweep {
     Cresc,
     Dim,
     Dashes,
+    /// 和强弱无关的文字后面的虚线
+    Trail,
 }
 
 /// 谱子里写的一处力度，时间先相对小节开头，展开反复之后相对全曲开头。
@@ -55,6 +70,10 @@ pub struct Span {
 pub struct Dynamics {
     pub texts: Vec<Item>,
     pub spans: Vec<Span>,
+    /// 下面三样只画出来：和强弱无关的文字，它们后面的虚线，踏板记号
+    pub says: Vec<Item>,
+    pub trails: Vec<Span>,
+    pub pedals: Vec<Item>,
 }
 
 // ---------------------------------------------------------------- 读
@@ -195,6 +214,59 @@ pub fn words(text: &str, beside: bool) -> Option<Vec<Run>> {
     Some(out)
 }
 
+/// 换成字体里有的写法。
+fn plain(text: &str) -> String {
+    let mut out = String::new();
+    for w in text.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        for c in w.chars() {
+            match c {
+                '‘' | '’' | '′' => out.push('\''),
+                '“' | '”' | '„' => out.push('"'),
+                '‐'..='—' => out.push('-'),
+                '…' => out.push_str("..."),
+                // Tempo 1º
+                'º' | '°' => out.push('o'),
+                'œ' => out.push_str("oe"),
+                'Œ' => out.push_str("Oe"),
+                c => out.push(c),
+            }
+        }
+    }
+    out
+}
+
+/// 和强弱无关的文字，整理成画得出来的样子。没有意思的、画不了的、太长的说明返回 None。
+pub fn say(text: &str) -> Option<String> {
+    let mut t = plain(text);
+    // 速度后面的括号里是 ♩=60，单独写在别处
+    for (a, b) in [('(', ')'), ('[', ']')] {
+        if t.contains(a) != t.contains(b) {
+            t = t.replace([a, b], "");
+        }
+    }
+    let t = t.trim_matches([' ', '=']).to_string();
+    // 反复已经展开，跳转的说明会让人看错
+    let low = split(&t).join(" ");
+    let jump = ["d c", "d s", "da capo", "dal segno", "to coda", "al coda"];
+    let jump = ["fine", "al fine"].contains(&&low[..])
+        || jump
+            .iter()
+            .any(|j| format!(" {low} ").contains(&format!(" {j} ")));
+    let drawn = |c: char| matches!(c, ' '..='~' | 'À'..='ÿ');
+    let fits =
+        t.chars().all(drawn) && t.chars().any(char::is_alphabetic) && t.chars().count() <= 90;
+    (fits && !jump).then_some(t)
+}
+
+/// 粗体的标题里只认力度字母和 cresc. 一类的词：Piano agitato 不是叫人弹得轻。
+pub(crate) fn title_is_loud(text: &str) -> bool {
+    let low = text.to_lowercase();
+    has(&low, &GROW) || has(&low, &FADE) || soft(&low) || text.split_whitespace().any(is_sign)
+}
+
 /// 两头按编号配成一条，给每条一个不重复的编号。raw：(小节, 小节开头, 项)。
 pub(crate) fn pair(items: &mut [(i64, &mut Item)], part: u32) {
     let mut order: Vec<usize> = (0..items.len()).collect();
@@ -222,10 +294,17 @@ pub(crate) fn pair(items: &mut [(i64, &mut Item)], part: u32) {
 
 impl Dynamics {
     /// 反复展开后的全部力度，按时间排好。cuts：演奏跳到别处的时刻，楔形和虚线到这里为止。
-    pub(crate) fn new(mut items: Vec<Item>, cuts: &[i64]) -> Dynamics {
+    pub(crate) fn new(items: Vec<Item>, cuts: &[i64]) -> Dynamics {
+        let (feet, mut items): (Vec<_>, Vec<_>) =
+            (items.into_iter()).partition(|i| matches!(i.kind, Kind::Pedal(..)));
         items.sort_by_key(|i| (i.at, matches!(i.kind, Kind::Open(..))));
         let mut open: HashMap<u32, Item> = HashMap::new();
-        let mut d = Dynamics::default();
+        let mut d = Dynamics {
+            pedals: feet,
+            ..Default::default()
+        };
+        d.pedals.sort_by_key(|p| p.at);
+        d.pedals.dedup();
         let span = |a: Item, to: i64| match a.kind {
             Kind::Open(_, shape) if a.at < to => Some(Span {
                 from: a.at,
@@ -251,6 +330,13 @@ impl Dynamics {
                     d.spans
                         .extend(open.remove(&id).and_then(|a| span(a, it.at)));
                 }
+                // 两个声部、两个谱表各写一遍的只留一个
+                Kind::Say(..) => {
+                    let same = |o: &&Item| o.at == it.at && o.kind == it.kind;
+                    if !d.says.iter().rev().take(4).any(|o| same(&o)) {
+                        d.says.push(it);
+                    }
+                }
                 // 两个声部各写一遍的只留一个
                 _ if d.texts.iter().rev().take(4).any(|o| *o == it) => {}
                 _ => d.texts.push(it),
@@ -263,7 +349,8 @@ impl Dynamics {
         d.spans
             .sort_by_key(|s| (s.from, s.to, s.staff, s.above, s.shape as u8));
         d.spans.dedup();
-        // 半句话后面两三小节内、或同一拍上有别的力度时才留下，一句话可以拆成好几条
+        (d.trails, d.spans) = (d.spans.into_iter()).partition(|s| s.shape == Sweep::Trail);
+        // 半句话后面两三小节内、或同一拍上有别的力度时才算力度，一句话可以拆成好几条
         let (mut next, mut keep) = (i64::MAX, vec![true; d.texts.len()]);
         for (i, t) in d.texts.iter().enumerate().rev() {
             let Kind::Text(runs) = &t.kind else { continue };
@@ -277,13 +364,31 @@ impl Dynamics {
                 keep[i] = false;
             }
         }
-        let mut keep = keep.into_iter();
-        d.texts.retain(|_| keep.next().unwrap());
+        for (t, keep) in std::mem::take(&mut d.texts).into_iter().zip(keep) {
+            match &t.kind {
+                Kind::Text(runs) if !keep => {
+                    let word = |r: &Run| match r {
+                        Run::Sign(w) | Run::Words(w) => w.clone(),
+                    };
+                    let all = runs.iter().map(word).collect::<Vec<_>>().join(" ");
+                    let kind = say(&all).map(|s| Kind::Say(s, false));
+                    d.says.extend(kind.map(|kind| Item { kind, ..t }));
+                }
+                _ => d.texts.push(t),
+            }
+        }
+        d.says.sort_by_key(|s| s.at);
         d
     }
 
+    /// 没有说强弱的。
     pub fn is_empty(&self) -> bool {
         self.texts.is_empty() && self.spans.is_empty()
+    }
+
+    /// 没有要画的。
+    pub(crate) fn blank(&self) -> bool {
+        self.is_empty() && self.says.is_empty() && self.pedals.is_empty()
     }
 }
 

@@ -1,6 +1,6 @@
 //! MusicXML（.musicxml / .xml / .mxl）导入。
 
-use crate::dynamics::{self, Item, Kind, Run, Sweep};
+use crate::dynamics::{self, Foot, Item, Kind, Run, Sweep};
 use crate::lang::tr;
 use crate::marks::{self, At, End};
 use crate::score::*;
@@ -313,15 +313,32 @@ fn parse_part(
                     {
                         match d.tag_name().name() {
                             "metronome" => metro = metronome(d),
-                            "pedal" => match d.attribute("type") {
-                                Some("start") => out.pedals.push((cur, true)),
-                                Some("stop") => out.pedals.push((cur, false)),
-                                Some("change") => {
-                                    out.pedals.push((cur, false));
-                                    out.pedals.push((cur + 1, true));
-                                }
-                                _ => {}
-                            },
+                            "pedal" => {
+                                let foot = match d.attribute("type") {
+                                    Some("start") => {
+                                        out.pedals.push((cur, true));
+                                        Foot::Down
+                                    }
+                                    Some("stop") => {
+                                        out.pedals.push((cur, false));
+                                        Foot::Up
+                                    }
+                                    Some("change") => {
+                                        out.pedals.push((cur, false));
+                                        out.pedals.push((cur + 1, true));
+                                        Foot::Again
+                                    }
+                                    _ => continue,
+                                };
+                                let yes = |k: &str| d.attribute(k) == Some("yes");
+                                out.loud.push(Item {
+                                    at: cur,
+                                    staff: 1,
+                                    above: false,
+                                    alone: false,
+                                    kind: Kind::Pedal(foot, yes("line") && !yes("sign")),
+                                });
+                            }
                             "octave-shift" => {
                                 let n = if d.attribute("size") == Some("15") {
                                     2
@@ -374,12 +391,19 @@ fn parse_part(
                         kinds.push(Kind::Sound(v));
                     }
                     let above = e.attribute("placement") == Some("above");
-                    out.loud.extend(kinds.into_iter().map(|kind| Item {
-                        at: cur,
-                        staff: st,
-                        above,
-                        alone,
-                        kind,
+                    let place = e.attribute("placement").is_some();
+                    // 标题没写在哪里的，在最上面
+                    let top = !place && kinds.iter().any(|k| matches!(k, Kind::Say(_, true)));
+                    out.loud.extend(kinds.into_iter().map(|kind| {
+                        let words = matches!(kind, Kind::Say(..) | Kind::Open(_, Sweep::Trail));
+                        let title = top && words;
+                        Item {
+                            at: cur,
+                            staff: if title { 0 } else { st },
+                            above: above || title,
+                            alone,
+                            kind,
+                        }
                     }));
                 }
                 "note" => {
@@ -591,7 +615,7 @@ fn sound(e: Node, cur: i64, out: &mut RawMeasure, tempo: &mut f64) -> Option<u8>
     Some((40.0 + d * 0.5).round().clamp(40.0, 124.0) as u8)
 }
 
-/// 一个 <direction> 里的力度字母、强弱文字、楔形。
+/// 一个 <direction> 里的力度字母、文字、楔形。
 fn loudness(e: Node) -> Vec<Kind> {
     let parts: Vec<Node> = e
         .children()
@@ -600,7 +624,12 @@ fn loudness(e: Node) -> Vec<Kind> {
         .filter(|n| n.is_element())
         .collect();
     let beside = parts.iter().any(|n| n.has_tag_name("dynamics"));
-    let (mut runs, mut out) = (vec![], vec![]);
+    let (mut runs, mut out, mut says) = (vec![], vec![], vec![]);
+    let sound = child(e, "sound");
+    // 跳转的说明另外处理
+    let jumps = ["dacapo", "dalsegno", "fine", "tocoda", "coda", "segno"];
+    let jump = sound.is_some_and(|s| jumps.iter().any(|k| s.has_attribute(*k)));
+    let tempo = sound.is_some_and(|s| s.has_attribute("tempo"));
     for d in &parts {
         match d.tag_name().name() {
             "dynamics" => {
@@ -621,16 +650,28 @@ fn loudness(e: Node) -> Vec<Kind> {
             }
             "words" => {
                 let t = d.text().unwrap_or("");
-                runs.extend(dynamics::words(t, beside).unwrap_or_default());
+                let bold = d.attribute("font-weight") == Some("bold");
+                let title = bold || tempo && d.attribute("font-style") != Some("italic");
+                let loud = dynamics::words(t, beside);
+                if let Some(w) = loud.filter(|_| !bold || dynamics::title_is_loud(t)) {
+                    runs.extend(w);
+                } else if !jump && d.attribute("print-object") != Some("no") {
+                    says.extend(dynamics::say(t).map(|s| Kind::Say(s, title)));
+                }
             }
             _ => {}
         }
     }
-    // 虚线跟着文字；速度文字后面的虚线不归这里管
-    let about = !runs.is_empty();
-    if about {
+    // 虚线跟着文字
+    let trail = match (runs.is_empty(), says.is_empty()) {
+        (false, _) => Some(Sweep::Dashes),
+        (_, false) => Some(Sweep::Trail),
+        _ => None,
+    };
+    if !runs.is_empty() {
         out.push(Kind::Text(runs));
     }
+    out.extend(says);
     for d in &parts {
         let n = d.attribute("number").and_then(|n| n.parse().ok());
         let n: u32 = n.unwrap_or(1).min(99);
@@ -638,7 +679,9 @@ fn loudness(e: Node) -> Vec<Kind> {
             ("wedge", Some("crescendo")) => out.push(Kind::Open(n, Sweep::Cresc)),
             ("wedge", Some("diminuendo")) => out.push(Kind::Open(n, Sweep::Dim)),
             ("wedge", Some("stop")) => out.push(Kind::Close(n)),
-            ("dashes", Some("start")) if about => out.push(Kind::Open(100 + n, Sweep::Dashes)),
+            ("dashes", Some("start")) => {
+                out.extend(trail.map(|shape| Kind::Open(100 + n, shape)));
+            }
             ("dashes", Some("stop")) => out.push(Kind::Close(100 + n)),
             _ => {}
         }

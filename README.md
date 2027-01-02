@@ -183,7 +183,7 @@ If your terminal does support images but was not detected, run `staveflow --grap
 - MIDI files contain only performance data, so the staff is inferred: each hand is written as one voice, and single-track files are split between hands by pitch. Use MusicXML for accurate notation.
 - Slurs, fingerings, ornaments, arpeggios, articulations and fermatas in MusicXML files are drawn. Trills, mordents, turns, arpeggios, staccato and accents are also heard; in Bach, Handel, Scarlatti, Couperin, Rameau, Purcell, Haydn and Mozart trills start on the upper note, elsewhere on the written one. Fermatas do not stop the music.
 - Dynamics, hairpins and words such as *cresc.* and *dim.* in MusicXML files are drawn, and the loudness follows them. Where no goal is written, a crescendo or diminuendo changes it by about one step.
-- Pedal marks and words such as *rit.* or *dolce* are not drawn. Pedalling is still heard.
+- Pedal marks and words such as *rit.*, *dolce* or *Lento* in MusicXML files are drawn. Pedalling is heard; *rit.* and *accel.* do not change the speed unless the file also says by how much. Words in scripts other than Latin are left out.
 - In free play, notes are placed on the staff by time only; rhythm is not inferred.
 
 ## Development

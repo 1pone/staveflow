@@ -250,7 +250,9 @@ fn every_glyph_has_an_outline() {
     assert!(t.import("marks.musicxml", marks) > 0);
     let dynamics = include_bytes!("../../../tests/data/dynamics.musicxml");
     assert!(t.import("dynamics.musicxml", dynamics) > 0);
-    for p in 0..7 {
+    let words = include_bytes!("../../../tests/data/words.musicxml");
+    assert!(t.import("words.musicxml", words) > 0);
+    for p in 0..8 {
         unsafe {
             assert!(sf_open(t.app(), p));
             let g = std::slice::from_raw_parts(web_geometry(&mut *t.w), 14);

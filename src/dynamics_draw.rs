@@ -1,9 +1,9 @@
-//! 力度画在哪里：p、f 等字母，cresc. 等文字，渐强渐弱的楔形。
+//! 力度画在哪里：p、f 等字母，cresc. 等文字，渐强渐弱的楔形；还有 rit. 等别的文字和踏板记号。
 //!
 //! 写在同一侧、挨得近的排在一条水平线上。两行谱表之间的尽量居中，上下都躲开音符和其他记号；
 //! 实在放不下就贴着上面放，由排版把两行谱表拉开。
 
-use crate::dynamics::{Item, Kind, Run, Sweep};
+use crate::dynamics::{Foot, Item, Kind, Run, Sweep};
 use crate::engrave::{Engraving, Shape2, Spot};
 use crate::marks_draw::{Area, Kind as What, Pen};
 use crate::score::{Score, TPQ};
@@ -16,12 +16,22 @@ const OPEN: f32 = 1.2;
 const LINE: f32 = 0.13;
 /// 相隔不到这么远的排在一条线上
 const NEAR: f32 = 7.0;
+/// 踏板记号隔得远一些也排在一条线上
+const FAR: f32 = 24.0;
 /// 离音符和其他记号至少这么远
 const CLEAR: f32 = 0.35;
 
-/// Edwin 斜体的字宽（千分之一 em）：U+0020–007E，U+00C0–00FF。
+/// 粗体字形的码点是字符加上这么多，不和别的字形重合
+pub(crate) const BOLD: u32 = 0xF000;
+
+/// 踏板的字形和大小
+const PED: char = '\u{E650}';
+const STAR: char = '\u{E655}';
+const FOOT: f32 = 0.72;
+
+/// Edwin 斜体、粗体的字宽（千分之一 em）：U+0020–007E，U+00C0–00FF。
 #[rustfmt::skip]
-const WIDTHS: [[u16; 95]; 2] = [
+const WIDTHS: [[u16; 95]; 4] = [
     [
         278, 333, 400, 556, 556, 833, 852, 278, 333, 333, 500, 606, 278, 333, 278, 606, 556, 556, 556,
         556, 556, 556, 556, 556, 556, 556, 278, 278, 606, 606, 606, 444, 747, 704, 722, 722, 778, 722,
@@ -36,14 +46,20 @@ const WIDTHS: [[u16; 95]; 2] = [
         611, 611, 611, 611, 500, 574, 500, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
         0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     ],
+    [
+        287, 296, 333, 574, 574, 833, 852, 241, 389, 389, 500, 606, 278, 333, 278, 278, 574, 574, 574, 574, 574, 574, 574, 574, 574, 574, 278, 278, 606, 606, 606, 500, 747, 759, 778, 778, 833, 759, 722, 833, 870, 444, 648, 815, 722, 981, 833, 833, 759, 833, 815, 667, 722, 833, 759, 981, 722, 722, 667, 389, 606, 389, 606, 500, 333, 611, 648, 556, 667, 574, 389, 611, 685, 370, 352, 667, 352, 963, 685, 611, 667, 648, 519, 500, 426, 685, 611, 889, 611, 611, 537, 389, 606, 389, 606,
+    ],
+    [
+        759, 759, 759, 759, 759, 759, 981, 778, 759, 759, 759, 759, 444, 444, 444, 444, 833, 833, 833, 833, 833, 833, 833, 606, 833, 833, 833, 833, 833, 722, 759, 611, 611, 611, 611, 611, 611, 611, 870, 556, 574, 574, 574, 574, 370, 370, 370, 370, 611, 685, 611, 611, 611, 611, 611, 606, 611, 685, 685, 685, 685, 611, 667, 611, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    ],
 ];
 
 /// 文字的字宽，单位是线间距。画不了的字是 None。
-pub(crate) fn advance(c: char) -> Option<f32> {
-    let c = c as usize;
+pub(crate) fn advance(c: char, bold: bool) -> Option<f32> {
+    let (c, face) = (c as usize, usize::from(bold) * 2);
     let w = match c {
-        0x20..=0x7E => WIDTHS[0][c - 0x20],
-        0xC0..=0xFF => WIDTHS[1][c - 0xC0],
+        0x20..=0x7E => WIDTHS[face][c - 0x20],
+        0xC0..=0xFF => WIDTHS[face + 1][c - 0xC0],
         _ => return None,
     };
     Some(f32::from(w) * 0.004)
@@ -90,8 +106,29 @@ fn sign(s: &str) -> Vec<char> {
         .collect()
 }
 
-/// 排好一串字：每个字形的 (字形, 离左端多远, 大小)，和总宽。
-fn typeset(runs: &[Run]) -> (Vec<(char, f32, f32)>, f32) {
+/// 排好的一串字：每个字形的 (字形, 离左端多远, 大小)，和总宽。
+type Set = (Vec<(char, f32, f32)>, f32);
+
+/// 一句和强弱无关的话。太长的缩小到 room 以内。
+fn phrase(s: &str, bold: bool, room: f32) -> Set {
+    let (mut out, mut x) = (vec![], 0.0);
+    for c in s.chars() {
+        let Some(a) = advance(c, bold) else { continue };
+        let face = if bold { BOLD } else { 0 };
+        if c != ' ' {
+            out.extend(char::from_u32(c as u32 + face).map(|g| (g, x, TEXT)));
+        }
+        x += a * TEXT;
+    }
+    let k = (room / x.max(1.0)).min(1.0);
+    for g in &mut out {
+        g.1 *= k;
+        g.2 *= k;
+    }
+    (out, x * k)
+}
+
+fn typeset(runs: &[Run]) -> Set {
     let (mut out, mut x) = (vec![], 0.0);
     for r in runs {
         if x > 0.0 {
@@ -106,7 +143,9 @@ fn typeset(runs: &[Run]) -> (Vec<(char, f32, f32)>, f32) {
             }
             Run::Words(w) => {
                 for c in w.chars() {
-                    let Some(a) = advance(c) else { continue };
+                    let Some(a) = advance(c, false) else {
+                        continue;
+                    };
                     if c != ' ' {
                         out.push((c, x, TEXT));
                     }
@@ -124,6 +163,19 @@ enum Ink {
     /// 左右两端张开的高度
     Wedge(f32, f32),
     Dashes,
+    /// 踏板的线，左右两端各怎么收
+    Foot([Tip; 2]),
+}
+
+/// 踏板的线在一端是什么样。
+#[derive(Clone, Copy, PartialEq)]
+enum Tip {
+    /// 竖的短线：踩下、抬起
+    Hook,
+    /// 斜线，和旁边的一条合成尖角：换踏板
+    Peak,
+    /// 接着上一行、下一行
+    Open,
 }
 
 /// 一行里的一样东西。
@@ -136,6 +188,8 @@ struct Piece {
     ink: Ink,
     /// 第几条线。叠在一起的排在不同的线上，越大离上谱表（下谱表下方则是谱表）越远
     lane: usize,
+    /// 说强弱的
+    loud: bool,
 }
 
 impl Piece {
@@ -145,7 +199,7 @@ impl Piece {
 
     /// 只有力度字母，没有文字。
     fn sign(&self) -> bool {
-        matches!(&self.ink, Ink::Text(_, g) if g.iter().all(|g| g.0 >= '\u{100}'))
+        matches!(&self.ink, Ink::Text(_, g) if g.iter().all(|g| (0xE520..0xE540).contains(&(g.0 as u32))))
     }
 }
 
@@ -199,7 +253,7 @@ impl Ruler<'_> {
 
 /// 一段文字和它后面的虚线、楔形共用的一条线上，各样东西的左右位置。
 pub(crate) fn draw(pen: &mut Pen, sc: &Score, spots: &[Spot], edges: &[(f32, f32)], rows: usize) {
-    if sc.dynamics.is_empty() {
+    if sc.dynamics.blank() {
         return;
     }
     let times = std::mem::take(&mut pen.e.times);
@@ -226,8 +280,22 @@ pub(crate) fn draw(pen: &mut Pen, sc: &Score, spots: &[Spot], edges: &[(f32, f32
 
     // [行][位置] 里的东西
     let mut lines: Vec<[Vec<Piece>; 3]> = (0..rows).map(|_| Default::default()).collect();
-    for (i, t) in sc.dynamics.texts.iter().enumerate() {
-        let Kind::Text(runs) = &t.kind else { continue };
+    let mut all: Vec<(usize, &Item)> = (sc.dynamics.texts.iter().enumerate())
+        .chain(sc.dynamics.says.iter().map(|s| (0, s)))
+        .collect();
+    all.sort_by_key(|t| t.1.at);
+    for (i, t) in all {
+        let row = row_of(t.at);
+        let none = vec![];
+        let (runs, say) = match &t.kind {
+            Kind::Text(runs) => (runs, None),
+            Kind::Say(s, bold) => {
+                let (a, b) = ruler.edge(row);
+                (&none, Some(phrase(s, *bold, b - a - 0.4)))
+            }
+            _ => continue,
+        };
+        let loud = say.is_none();
         // 震音的每个音都写着同一个力度时只画一个
         let same = |o: &&Item| o.staff == t.staff && o.above == t.above && o.kind == t.kind;
         let level = matches!(&runs[..], [Run::Sign(s)] if !s.contains(['s', 'r', 'z']));
@@ -238,17 +306,20 @@ pub(crate) fn draw(pen: &mut Pen, sc: &Score, spots: &[Spot], edges: &[(f32, f32
         {
             continue;
         }
-        let (glyphs, w) = typeset(runs);
+        let (glyphs, w) = say.unwrap_or_else(|| typeset(runs));
         if glyphs.is_empty() {
             continue;
         }
-        let row = row_of(t.at);
         let line = &mut lines[row][slot(t.staff, t.above)];
         // 单个字母对着音头的中央，长的从音头左边写起
         let x = ruler.x(row, t.at) - (w / 2.0).min(1.0);
         let x = x.min(ruler.edge(row).1 - w - 0.2);
         // 和前一个挤在一起时往后让
-        let x = (line.last()).map_or(x, |p| if x < p.x1 + 0.5 { p.x1 + 0.5 } else { x });
+        let x = match line.last() {
+            // 说别的事的长句子不推开后面的，另排一条线
+            Some(p) if x < p.x1 + 0.5 && (loud && p.loud || p.x1 - x < 2.5) => p.x1 + 0.5,
+            _ => x,
+        };
         let signs = runs.iter().any(|r| matches!(r, Run::Sign(_)));
         line.push(Piece {
             // p、f 的头会伸到起点左边
@@ -258,19 +329,23 @@ pub(crate) fn draw(pen: &mut Pen, sc: &Score, spots: &[Spot], edges: &[(f32, f32
             down: if signs { 1.15 } else { 0.95 },
             ink: Ink::Text(x, glyphs),
             lane: 0,
+            loud,
         });
     }
     // 行末挤不下的往左收
     for (row, line) in lines.iter_mut().enumerate() {
         for list in line {
-            let mut end = ruler.edge(row).1 - 0.2;
+            let edge = ruler.edge(row).1 - 0.2;
+            let mut end = edge;
             for p in list.iter_mut().rev() {
-                let d = (p.x1 - end).max(0.0);
+                let d = (p.x1 - if p.loud { end } else { edge }).max(0.0);
                 p.x0 -= d;
                 p.x1 -= d;
                 if let Ink::Text(x, _) = &mut p.ink {
                     *x -= d;
-                    end = *x - 0.5;
+                    if p.loud {
+                        end = *x - 0.5;
+                    }
                 }
             }
         }
@@ -280,7 +355,8 @@ pub(crate) fn draw(pen: &mut Pen, sc: &Score, spots: &[Spot], edges: &[(f32, f32
         .map(|l| [0, 1, 2].map(|s| l[s].len()))
         .collect();
 
-    for s in &sc.dynamics.spans {
+    for s in sc.dynamics.spans.iter().chain(&sc.dynamics.trails) {
+        let dashed = matches!(s.shape, Sweep::Dashes | Sweep::Trail);
         let (first, last) = (row_of(s.from), row_of((s.to - 1).max(s.from)));
         let at = slot(s.staff, s.above);
         let start = |row: usize| {
@@ -325,7 +401,7 @@ pub(crate) fn draw(pen: &mut Pen, sc: &Score, spots: &[Spot], edges: &[(f32, f32
                 (row, a, b)
             })
             .collect();
-        if s.shape == Sweep::Dashes {
+        if dashed {
             list.retain(|(_, a, b)| b - a > 1.5);
         } else if let [(_, a, b)] = &mut list[..] {
             // 两头的字之间挤不下的，照时刻画在另一条线上；只盖住一个音的也要看得出来
@@ -346,13 +422,9 @@ pub(crate) fn draw(pen: &mut Pen, sc: &Score, spots: &[Spot], edges: &[(f32, f32
             let ink = match s.shape {
                 Sweep::Cresc => Ink::Wedge(high * u, high * v),
                 Sweep::Dim => Ink::Wedge(high * (1.0 - u), high * (1.0 - v)),
-                Sweep::Dashes => Ink::Dashes,
+                Sweep::Dashes | Sweep::Trail => Ink::Dashes,
             };
-            let half = if s.shape == Sweep::Dashes {
-                0.3
-            } else {
-                OPEN / 2.0 + 0.1
-            };
+            let half = if dashed { 0.3 } else { OPEN / 2.0 + 0.1 };
             lines[row][at].push(Piece {
                 x0,
                 x1,
@@ -360,9 +432,11 @@ pub(crate) fn draw(pen: &mut Pen, sc: &Score, spots: &[Spot], edges: &[(f32, f32
                 down: half,
                 ink,
                 lane: 0,
+                loud: s.shape != Sweep::Trail,
             });
         }
     }
+    let feet = feet(&sc.dynamics.pedals, &ruler, rows, &row_of, &starts);
     drop(ruler);
     pen.e.times = times;
 
@@ -370,10 +444,122 @@ pub(crate) fn draw(pen: &mut Pen, sc: &Score, spots: &[Spot], edges: &[(f32, f32
         for (at, list) in line.into_iter().enumerate() {
             let lanes = lanes(split(list));
             for (k, list) in lanes.iter().enumerate() {
-                level(pen, row, at, list, &lanes[k + 1..], k);
+                level(pen, row, at, list, &lanes[k + 1..], k, NEAR);
             }
         }
     }
+    // 踏板在所有东西下面
+    for (row, list) in feet.iter().enumerate() {
+        level(pen, row, 2, list, &[], 0, FAR);
+    }
+}
+
+/// 每行的踏板记号，从左到右。
+fn feet(
+    marks: &[Item],
+    ruler: &Ruler,
+    rows: usize,
+    row_of: &dyn Fn(i64) -> usize,
+    starts: &dyn Fn(i64) -> bool,
+) -> Vec<Vec<Piece>> {
+    let mut out: Vec<Vec<Piece>> = (0..rows).map(|_| vec![]).collect();
+    let piece = |x0: f32, x1: f32, up: f32, ink: Ink| Piece {
+        x0,
+        x1,
+        up,
+        down: 0.6,
+        ink,
+        lane: 0,
+        loud: false,
+    };
+    // 抬起来的位置：正好在小节末尾的，画在小节线前面，行末的不挪到下一行
+    let lift = |t: i64| {
+        let row = row_of((t - 1).max(0));
+        let x = if row_of(t) != row {
+            ruler.edge(row).1 - 0.3
+        } else if starts(t) {
+            let x = ruler.x(row, t);
+            ruler.bar(row, x).map_or(x - 1.0, |b| b - 0.2)
+        } else {
+            ruler.x(row, t)
+        };
+        (row, x)
+    };
+    let (ped, star) = (glyph_extent(PED).2 * FOOT, glyph_extent(STAR).2 * FOOT);
+    // 画成线的：从哪一刻、怎么开始的
+    let mut line: Option<(i64, Tip)> = None;
+    for (i, m) in marks.iter().enumerate() {
+        let Kind::Pedal(foot, lined) = m.kind else {
+            continue;
+        };
+        if let Some((from, tip)) = line.take_if(|_| foot != Foot::Down || !lined) {
+            let end = if foot == Foot::Again {
+                Tip::Peak
+            } else {
+                Tip::Hook
+            };
+            let (last, x) = if foot == Foot::Again {
+                (row_of(m.at), ruler.x(row_of(m.at), m.at))
+            } else {
+                lift(m.at)
+            };
+            let first = row_of(from);
+            for (row, out) in out.iter_mut().enumerate().take(last + 1).skip(first) {
+                let (a, left) = if row == first {
+                    (
+                        ruler.x(row, from) - if tip == Tip::Hook { 0.5 } else { 0.0 },
+                        tip,
+                    )
+                } else {
+                    (ruler.edge(row).0, Tip::Open)
+                };
+                let (b, right) = if row == last {
+                    (x, end)
+                } else {
+                    (ruler.edge(row).1 - 0.3, Tip::Open)
+                };
+                if b - a > 0.8 {
+                    out.push(piece(a, b, 1.0, Ink::Foot([left, right])));
+                }
+            }
+        }
+        if lined {
+            match foot {
+                Foot::Down => line = line.or(Some((m.at, Tip::Hook))),
+                Foot::Again => line = Some((m.at, Tip::Peak)),
+                Foot::Up => {}
+            }
+            continue;
+        }
+        if foot != Foot::Down {
+            let (row, mut x) = lift(m.at);
+            let next = (marks.get(i + 1)).filter(|n| matches!(n.kind, Kind::Pedal(Foot::Down, _)));
+            let next = if foot == Foot::Again {
+                Some(m.at)
+            } else {
+                next.map(|n| n.at)
+            };
+            // 星号在下一个 Ped. 的左边
+            let next = next.filter(|t| row_of(*t) == row);
+            let limit = next.map_or(ruler.edge(row).1, |t| ruler.x(row, t) - 0.8);
+            x = (x - star / 2.0).min(limit - star);
+            let before = out[row].last().map_or(f32::MIN, |p| p.x1 + 0.15);
+            // 挤不下时省掉：紧接着又踩，已经说明抬起来过
+            if x >= before || next.is_none_or(|_| before + star < limit + 0.6) {
+                let x = x.max(before);
+                let glyphs = vec![(STAR, 0.0, FOOT)];
+                out[row].push(piece(x, x + star, 0.95, Ink::Text(x, glyphs)));
+            }
+        }
+        if foot != Foot::Up {
+            let row = row_of(m.at);
+            let before = out[row].last().map_or(f32::MIN, |p| p.x1 + 0.15);
+            let x = (ruler.x(row, m.at) - 0.6).max(before);
+            let glyphs = vec![(PED, 0.0, FOOT)];
+            out[row].push(piece(x, x + ped, 1.2, Ink::Text(x, glyphs)));
+        }
+    }
+    out
 }
 
 /// 楔形中间写着 p、f 的，在字的两边断开。
@@ -474,7 +660,16 @@ fn room(pen: &Pen, row: usize, at: usize, p: &Piece) -> (f32, f32) {
 
 /// 给一行里同一侧的东西定高度，能在一条线上的就在一条线上，然后画出来。
 /// 这是第 lane 条线，later 是还没画的几条。
-fn level(pen: &mut Pen, row: usize, at: usize, list: &[Piece], later: &[Vec<Piece>], lane: usize) {
+/// 相隔不到 near 的尽量在一条线上。
+fn level(
+    pen: &mut Pen,
+    row: usize,
+    at: usize,
+    list: &[Piece],
+    later: &[Vec<Piece>],
+    lane: usize,
+    near: f32,
+) {
     let bass = pen.bass(row);
     // 后面有几条线和它叠着
     let below = |p: &Piece| {
@@ -495,7 +690,7 @@ fn level(pen: &mut Pen, row: usize, at: usize, list: &[Piece], later: &[Vec<Piec
             let (a, b) = (lo.max(own.0), hi.min(own.1));
             // 紧挨着的（p 后面接着楔形）一定在一条线上
             let tight = p.x0 - right < 1.2;
-            if !(tight || p.x0 - right < NEAR && a <= b) {
+            if !(tight || p.x0 - right < near && a <= b) {
                 break;
             }
             (lo, hi, right) = (a, b, right.max(p.x1));
@@ -544,6 +739,30 @@ fn ink(pen: &mut Pen, row: usize, at: usize, p: &Piece, y: f32) {
                 e.push(x, 1.0, dash, None);
             }
         }
+        Ink::Foot(tips) => {
+            let low = y + 0.4;
+            let mut ends = [p.x0, p.x1];
+            for (i, tip) in tips.iter().enumerate() {
+                let (x, d) = (ends[i], [1.0, -1.0][i]);
+                match tip {
+                    Tip::Hook => {
+                        e.push(x, 0.2, Shape2::Line(x, low - 1.2, x, low, LINE), None);
+                    }
+                    Tip::Peak => {
+                        // 尖角的一半
+                        let (top, foot) = ((x, low - 1.1), (x + 0.6 * d, low));
+                        let (a, b) = if i == 0 { (top, foot) } else { (foot, top) };
+                        let half = LINE / 2.0;
+                        let s = Shape2::Beam(a.0, a.1 - half, b.0, b.1 - half, LINE);
+                        e.push(a.0, b.0 - a.0, s, None);
+                        ends[i] = foot.0;
+                    }
+                    Tip::Open => {}
+                }
+            }
+            let [a, b] = ends;
+            e.push(a, b - a, Shape2::Line(a, low, b, low, LINE), None);
+        }
     }
     let area = Area {
         x0: p.x0,
@@ -562,17 +781,18 @@ mod tests {
     /// 字宽表和字体一致，用到的字形字体里都有。
     #[test]
     fn widths_match_the_fonts() {
-        let data = include_bytes!("../assets/font/Edwin-Italic.otf");
-        let face = ttf_parser::Face::parse(data, 0).unwrap();
-        assert_eq!(face.units_per_em(), 1000);
-        for c in (0x20..=0x7E).chain(0xC0..=0xFF).filter_map(char::from_u32) {
-            let w = face
-                .glyph_hor_advance(face.glyph_index(c).unwrap())
-                .unwrap();
-            assert!(
-                (advance(c).unwrap() - f32::from(w) * 0.004).abs() < 1e-4,
-                "{c}"
-            );
+        let fonts: [&[u8]; 2] = [
+            include_bytes!("../assets/font/Edwin-Italic.otf"),
+            include_bytes!("../assets/font/Edwin-Bold.otf"),
+        ];
+        for (data, bold) in fonts.into_iter().zip([false, true]) {
+            let face = ttf_parser::Face::parse(data, 0).unwrap();
+            assert_eq!(face.units_per_em(), 1000);
+            for c in (0x20..=0x7E).chain(0xC0..=0xFF).filter_map(char::from_u32) {
+                let id = face.glyph_index(c).unwrap();
+                let w = f32::from(face.glyph_hor_advance(id).unwrap()) * 0.004;
+                assert!((advance(c, bold).unwrap() - w).abs() < 1e-4, "{c} {bold}");
+            }
         }
         assert_eq!(sign("pp").len(), 1);
         assert_eq!(sign("ffz").len(), 3);

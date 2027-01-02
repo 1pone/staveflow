@@ -7,7 +7,7 @@ use std::path::Path;
 use ttf_parser::{Face, OutlineBuilder};
 
 /// 与 src/engrave.rs 的 MusicFont 相同。
-const RANGES: [(u32, u32); 20] = [
+const RANGES: [(u32, u32); 22] = [
     (0xE000, 0xE000),
     (0xE050, 0xE062),
     (0xE080, 0xE089),
@@ -24,14 +24,19 @@ const RANGES: [(u32, u32); 20] = [
     (0xE520, 0xE53D),
     (0xE566, 0xE568),
     (0xE56C, 0xE56D),
+    (0xE650, 0xE650),
+    (0xE655, 0xE655),
     (0xE880, 0xE889),
     (0xEAA4, 0xEAA4),
     (ARPEGGIO, ARPEGGIO),
     (0xED10, 0xED15),
 ];
 
-/// cresc. 一类的文字，用 Edwin 斜体。
+/// cresc. 一类的文字用 Edwin 斜体，Lento 一类的标题用粗体。
 const TEXT: [(u32, u32); 2] = [(0x21, 0x7E), (0xC0, 0xFF)];
+
+/// 粗体字形的码点加上这么多，与 src/dynamics_draw.rs 的 BOLD 相同。
+const BOLD: u32 = 0xF000;
 
 /// 琶音的波浪线在字体里是横的，竖过来用。
 const ARPEGGIO: u32 = 0xEAA9;
@@ -77,7 +82,7 @@ impl OutlineBuilder for Out {
     }
 }
 
-fn outlines(font: &str, ranges: &[(u32, u32)], all: &mut Vec<u8>) {
+fn outlines(font: &str, ranges: &[(u32, u32)], shift: u32, all: &mut Vec<u8>) {
     println!("cargo:rerun-if-changed={font}");
     let data = std::fs::read(font).expect(font);
     let face = Face::parse(&data, 0).expect(font);
@@ -93,7 +98,7 @@ fn outlines(font: &str, ranges: &[(u32, u32)], all: &mut Vec<u8>) {
             b: vec![],
         };
         face.outline_glyph(id, &mut o);
-        all.extend(code.to_le_bytes());
+        all.extend((code + shift).to_le_bytes());
         all.extend(o.n.to_le_bytes());
         all.extend(o.b);
     }
@@ -102,8 +107,9 @@ fn outlines(font: &str, ranges: &[(u32, u32)], all: &mut Vec<u8>) {
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     let mut all = vec![];
-    outlines("../../assets/font/Bravura.otf", &RANGES, &mut all);
-    outlines("../../assets/font/Edwin-Italic.otf", &TEXT, &mut all);
+    outlines("../../assets/font/Bravura.otf", &RANGES, 0, &mut all);
+    outlines("../../assets/font/Edwin-Italic.otf", &TEXT, 0, &mut all);
+    outlines("../../assets/font/Edwin-Bold.otf", &TEXT, BOLD, &mut all);
     let dir = std::env::var_os("OUT_DIR").unwrap();
     std::fs::write(Path::new(&dir).join("glyphs.bin"), all).unwrap();
 }
