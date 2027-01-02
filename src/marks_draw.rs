@@ -757,14 +757,14 @@ pub(crate) fn draw(
         + if sc.dynamics.pedals.is_empty() {
             12.0
         } else {
-            15.0
+            16.5
         };
     let e = pen.e;
     // 标题在最高的音上面也要占一行
     e.top = e.top.min(top.max(if sc.dynamics.says.is_empty() {
         -8.0
     } else {
-        -10.0
+        -12.0
     }));
     e.bottom = e.bottom.max(bottom.min(limit));
     gaps

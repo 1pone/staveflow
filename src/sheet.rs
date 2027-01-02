@@ -383,6 +383,8 @@ pub(crate) fn glyph_extent(c: char) -> (f32, f32, f32) {
         // 竖过来用的，见 MusicFont
         0xEAA9 => (1.18, 0.15, 0.5),
         0xED10..=0xED15 => (1.04, 0.02, 0.95),
+        // 文字，包括粗体
+        0x21..=0xFF | 0xF021..=0xF0FF => (3.0, 0.85, 2.5),
         _ => (1.1, 1.1, 2.0),
     }
 }
@@ -391,8 +393,8 @@ impl Sheet {
     /// 排成 width 宽的若干行。
     pub fn new(sc: &Score, width: f32) -> Sheet {
         let (mut s, mut gaps) = Sheet::lay(sc, width, &[]);
-        // 两行谱表之间的记号放不下的行，拉开一点重排。跨谱表的连线会跟着变，偶尔要再来一次
-        for _ in 0..2 {
+        // 两行谱表之间的记号放不下的行，拉开一点重排。跨谱表的连线会跟着变，偶尔要再来一两次
+        for _ in 0..4 {
             let tight = |(s, g): (&System, &f32)| *g > s.bass_y + 0.1;
             if !s.systems.iter().zip(&gaps).any(tight) {
                 break;
