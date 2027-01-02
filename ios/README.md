@@ -51,6 +51,8 @@ The piano keys can be played at any time. Notes you play are shown in green.
 
 If you look elsewhere while the piece plays, the score stays where you put it; *Back to the cursor* follows the music again. Tap a note to go there. Pinch to change the size. Speed, volume and metronome are under *More*. The screen stays on. Bluetooth pedals that send arrow or page keys turn the pages.
 
+**Following your playing.** With a MIDI keyboard connected, the strip has a button with piano keys. Tap it once; the choice is remembered. Play on from the cursor, or tap the note where you start; the cursor then stays with you, and the page turns as you play its last note, so your hands stay on the keys. It listens while the piece itself is paused. Either hand alone is enough. Wrong notes and repeated measures are fine: when you go back or start somewhere else, it finds you again after a few notes. Before it turns to another page it waits for several notes that fit, and a page you turned yourself stays. Where the score has the same music in several places, it takes the nearest one; tap a note to correct it.
+
 **Free play.** Play on the screen with several fingers, or on a MIDI or computer keyboard. The staff and the waterfall show what you play.
 
 ![Free play, with the letters of a computer keyboard on the piano](../docs/ipad-free-play.png)

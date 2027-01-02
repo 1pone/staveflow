@@ -4,7 +4,9 @@
 //! 到目前为止弹的一切有多说得通。往下弹不扣分；弹错、漏音、重弹、回头、跳到别处各扣各的分，所以偶尔弹错
 //! 不会跑掉，真的换了地方，弹两三个音分数就反超。双手、只弹右手、只弹左手各算一份。
 
+use crate::reader::Reader;
 use crate::score::{Score, TPQ};
+use std::ops::Range;
 
 /// 各种情形扣的分，大致是发生概率的负对数。
 #[derive(Clone, Copy, Debug)]
@@ -48,7 +50,7 @@ impl Default for Costs {
             rush: 5.0,
             flow: 5.0,
             hand: 4.0,
-            sure: 2.5,
+            sure: 2.0,
         }
     }
 }
@@ -87,8 +89,8 @@ pub struct Follower {
     /// 显示的一步
     shown: Option<usize>,
     doubt: u32,
-    /// 只练这几步
-    pub within: std::ops::Range<usize>,
+    /// 用户正看着这几步，跳到这里不稀奇
+    pub looked_at: Range<usize>,
     /// 最近几次是从哪里重新弹起的
     starts: [usize; 2],
 }
@@ -159,7 +161,7 @@ impl Follower {
             .collect();
         let mut f = Follower {
             costs: Costs::default(),
-            within: 0..steps.len(),
+            looked_at: 0..0,
             steps,
             lines,
             last: f64::MIN,
@@ -186,8 +188,21 @@ impl Follower {
         self.starts = [step, usize::MAX];
     }
 
-    pub fn step_at(&self, tick: i64) -> usize {
-        (self.steps.partition_point(|s| s.tick < tick)).min(self.steps.len().saturating_sub(1))
+    /// 离 tick 最近的一步。
+    pub fn step_at(&self, tick: f64) -> usize {
+        let i = self.steps.partition_point(|s| (s.tick as f64) < tick);
+        let far = |i: usize| (self.steps[i].tick as f64 - tick).abs();
+        if i == self.steps.len() || i > 0 && far(i - 1) <= far(i) {
+            i.saturating_sub(1)
+        } else {
+            i
+        }
+    }
+
+    /// 显示的位置就是最说得通的，而且 midi 正是那里该弹的音。
+    fn fits(&self, midi: u8) -> bool {
+        let s = &self.steps[self.best];
+        self.shown == Some(self.best) && (s.hands[0] | s.hands[1]) >> (midi & 127) & 1 == 1
     }
 
     pub fn shown(&self) -> Option<usize> {
@@ -215,21 +230,22 @@ impl Follower {
             (0.0, k.flow)
         };
         let (starts, shown, steps) = (self.starts, self.shown, &self.steps);
-        let within = self.within.clone();
+        let looked_at = self.looked_at.clone();
         let leap = |i: usize| -> f32 {
             let s = &steps[i];
-            if fresh {
-                return if Some(i) == shown {
-                    0.0
-                } else if s.first {
-                    k.far / 2.0
-                } else {
-                    k.far_any / 2.0
-                };
+            // 刚点过谱面：就从这里或者附近开始
+            if fresh && Some(i) == shown {
+                return 0.0;
+            } else if fresh && s.measure.abs_diff(bar) <= 1 {
+                return if s.first { 4.0 } else { 5.0 };
             }
-            let near = s.tick <= tick && s.measure + 2 >= bar;
             // 谱上一样的地方有好几处时，取最近的
             let away = 0.3 * (1.0 + s.measure.abs_diff(bar) as f32).ln();
+            // 用户自己翻到了别处，多半要从那里弹
+            if looked_at.contains(&i) {
+                return pause.max(0.0) + if s.first { 2.0 } else { 3.5 };
+            }
+            let near = i == 0 || looked_at.is_empty() && s.tick <= tick && s.measure + 2 >= bar;
             let c = match (near, s.first) {
                 (true, true) => k.back + pause,
                 (true, false) => k.back_any + pause,
@@ -240,7 +256,11 @@ impl Follower {
         };
         let mut top = (f32::MIN, 0usize, false);
         for (li, l) in self.lines.iter_mut().enumerate() {
-            let side = if li == 0 { 0.0 } else { k.hand };
+            let side = match li {
+                0 => 0.0,
+                _ if fresh => 1.0,
+                _ => k.hand,
+            };
             let (mut prev, mut pdone) = ([f32::MIN; 4], [0u128; 4]);
             for j in 0..l.steps.len() {
                 let (old, done) = (l.score[j], l.done[j]);
@@ -302,10 +322,6 @@ impl Follower {
                 pdone[0] = done;
                 l.score[j] = v;
                 l.done[j] = d;
-                if !within.contains(&l.steps[j]) {
-                    v = f32::MIN;
-                    l.score[j] = v;
-                }
                 if v > top.0 {
                     top = (v, l.steps[j], jumped);
                 }
@@ -319,13 +335,12 @@ impl Follower {
         if gap > 0.06 && !fresh {
             self.pace += (gap.min(2.0) - self.pace) * 0.1;
         }
-        let was = self.best;
         self.best = top.1;
-        self.show(was);
+        self.show();
         self.shown
     }
 
-    fn show(&mut self, _was: usize) {
+    fn show(&mut self) {
         let b = &self.steps[self.best];
         let Some(old) = self.shown else {
             self.shown = Some(self.best);
@@ -364,5 +379,70 @@ impl Follower {
                 self.starts = [i, self.starts[0]];
             }
         }
+    }
+}
+
+/// 谱面跟着用户的演奏走：游标停在刚弹的音上，画面由它带着翻页、滚动。
+pub struct Listener {
+    follower: Follower,
+    /// 游标在第几步
+    at: usize,
+    /// 连着几个音都弹在画面以外
+    away: u32,
+}
+
+impl Listener {
+    /// 弹在画面以外时，连着这么多个音都对得上，画面才过去：乱翻页比慢一点翻更碍事。
+    const SURE: u32 = 4;
+
+    /// 从 tick 附近开始听。没有音的谱子没有可跟的。
+    pub fn new(sc: &Score, tick: f64) -> Option<Listener> {
+        let mut l = Listener {
+            follower: Follower::new(sc),
+            at: 0,
+            away: 0,
+        };
+        if l.follower.steps.is_empty() {
+            return None;
+        }
+        l.place(tick);
+        Some(l)
+    }
+
+    /// 用户说从这里开始。
+    pub fn place(&mut self, tick: f64) {
+        self.at = self.follower.step_at(tick);
+        self.away = 0;
+        self.follower.place(self.at);
+    }
+
+    pub fn steps(&self) -> &[Step] {
+        &self.follower.steps
+    }
+
+    /// 用户弹了一个音，now 是秒。返回游标的位置和下一步的位置。
+    pub fn hear(&mut self, midi: u8, now: f64, r: &mut Reader) -> (i64, i64) {
+        let steps = &self.follower.steps;
+        self.follower.looked_at = if r.following {
+            0..0
+        } else {
+            let m = r.in_view();
+            steps.partition_point(|s| s.measure < m.start)
+                ..steps.partition_point(|s| s.measure < m.end)
+        };
+        let to = self.follower.note(midi, now).unwrap_or(self.at);
+        let steps = &self.follower.steps;
+        let (old, new) = (&steps[self.at], &steps[to]);
+        let along = new.tick >= old.tick - TPQ && new.measure <= old.measure + 1;
+        self.away += u32::from(self.follower.fits(midi));
+        if r.sees(new.tick as f64) || along && r.following || self.away >= Self::SURE {
+            self.at = to;
+            self.away = 0;
+            r.follow();
+        } else if along {
+            self.at = to;
+        }
+        let next = steps.get(self.at + 1).unwrap_or(&steps[self.at]);
+        (steps[self.at].tick, next.tick)
     }
 }

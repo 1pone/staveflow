@@ -44,6 +44,23 @@ const loudness = (p, ms) => p.evaluate(async (ms) => {
   return peak
 }, ms)
 
+/** A stand-in for the browser's MIDI, because there is no keyboard here. */
+const fakeMidi = () => {
+  window.asked = 0
+  const access = { inputs: new Map(), onstatechange: null }
+  navigator.requestMIDIAccess = async () => (window.asked++, access)
+  navigator.permissions.query = async () => ({ state: 'prompt' })
+  window.plug = (name) => {
+    access.inputs.set(name, { id: name, name, state: 'connected' })
+    access.onstatechange()
+  }
+  window.unplug = (name) => {
+    access.inputs.delete(name)
+    access.onstatechange()
+  }
+  window.midi = (name, ...d) => access.inputs.get(name).onmidimessage({ data: new Uint8Array(d) })
+}
+
 /** Counts pixels of a frame per area and colour: [light ink on the staff, notes in the waterfall, white keys]. */
 const picture = (p) => p.evaluate(() => {
   const { stage } = window.staveflow, { gl, layout: l } = stage
@@ -590,24 +607,47 @@ ${row('scores/bach/suites/one.mxl', 'Suite, Op. 2 No. 9', '组曲', 'Bach', '巴
     assert.equal((await state(p)).screen, 'library')
   },
 
+  async 'the score full screen follows a MIDI keyboard'() {
+    const p = await b.page({ viewport: { width: 700, height: 420 } })
+    await p.addInitScript(fakeMidi)
+    await start(p)
+    await p.locator(id('piece-2')).click()
+    await p.locator(id('read')).click()
+    const play = async (...notes) => {
+      for (const k of notes) {
+        await p.evaluate((k) => {
+          window.midi('Piano One', 0x90, k, 80)
+          window.midi('Piano One', 0x80, k, 0)
+        }, k)
+        await p.waitForTimeout(120)
+      }
+      return (await state(p)).play.measure
+    }
+    // Asks for the keyboard when it is switched on, not before
+    assert.equal(await p.evaluate(() => window.asked), 0)
+    await p.locator(id('listen')).click()
+    await p.getByText('Will follow your playing').waitFor()
+    assert.equal(await p.evaluate(() => window.asked), 1)
+    await p.evaluate(() => window.plug('Piano One'))
+    await p.getByText('MIDI connected: Piano One').waitFor()
+    const bars = [[74, 67, 69, 71, 72], [74, 67, 67], [76, 72, 74, 76, 78], [79, 67, 67], [72, 74, 72, 71, 69]]
+    for (const [i, notes] of bars.entries()) assert.equal(await play(...notes), i)
+    // A bar once more, after a wrong note
+    await p.waitForTimeout(700)
+    await play(...bars[3].slice(0, 2), 61)
+    await p.waitForTimeout(700)
+    await play(...bars[2])
+    assert.equal(await play(...bars[3]), 3)
+    await p.keyboard.press('k')
+    await p.getByText('No longer following').waitFor()
+    assert.equal(await play(...bars[4]), 3)
+    await p.keyboard.press('k')
+    assert.equal(await p.evaluate(() => localStorage.getItem('staveflow.listening')), 'true')
+  },
+
   async 'MIDI keyboard: permission on use, hot plug, velocity, sustain'() {
     const p = await b.page()
-    // A stand-in for the browser's MIDI, because there is no keyboard here
-    await p.addInitScript(() => {
-      window.asked = 0
-      const access = { inputs: new Map(), onstatechange: null }
-      navigator.requestMIDIAccess = async () => (window.asked++, access)
-      navigator.permissions.query = async () => ({ state: 'prompt' })
-      window.plug = (name) => {
-        access.inputs.set(name, { id: name, name, state: 'connected' })
-        access.onstatechange()
-      }
-      window.unplug = (name) => {
-        access.inputs.delete(name)
-        access.onstatechange()
-      }
-      window.midi = (name, ...d) => access.inputs.get(name).onmidimessage({ data: new Uint8Array(d) })
-    })
+    await p.addInitScript(fakeMidi)
     await start(p)
     await p.keyboard.press('f')
     assert.equal(await p.evaluate(() => window.asked), 0)

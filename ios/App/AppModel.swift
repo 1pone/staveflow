@@ -137,6 +137,10 @@ final class AppModel: ObservableObject {
     /// The score fills the screen.
     @Published private(set) var reading = false
     @Published private(set) var read = ReadInfo()
+    /// The cursor goes where the user plays.
+    @Published private(set) var listening = UserDefaults.standard.bool(forKey: "listening") {
+        didSet { UserDefaults.standard.set(listening, forKey: "listening") }
+    }
     /// In pages, or as one long strip.
     @Published private(set) var readPaged = UserDefaults.standard.object(forKey: "readPaged") as? Bool ?? true {
         didSet { UserDefaults.standard.set(readPaged, forKey: "readPaged") }
@@ -219,6 +223,7 @@ final class AppModel: ObservableObject {
         audio.onError = { [weak self] in
             self?.say(tr("No sound: ", "无法发声：") + $0, bad: true)
         }
+        sf_read_listen(app, listening)
         midi.onMessage = { [weak self] in self?.changed() }
         midi.onChange = { [weak self] names, lost in
             guard let self else { return }
@@ -864,6 +869,14 @@ final class AppModel: ObservableObject {
     func setPaged(_ on: Bool) { readPaged = on; sf_read_paged(app, on); changed() }
     /// A page or a screenful; `line` only moves the strip by one line.
     func turn(_ d: Int, line: Bool = false) { sf_read_turn(app, Int32(d), line); changed() }
+    func toggleListening() {
+        listening.toggle()
+        sf_read_listen(app, listening)
+        say(!listening ? tr("No longer following your playing", "已关闭跟谱")
+            : devices.isEmpty ? tr("Will follow your playing once a MIDI keyboard is connected", "已打开跟谱，接上 MIDI 键盘就能用")
+            : tr("Following your playing: start at the cursor, or tap where you start", "已打开跟谱：从游标处弹起，或点一下要弹的地方"))
+        changed()
+    }
     func followCursor() { sf_read_follow(app); changed() }
     /// In staff spaces from the top left.
     func tapSheet(_ p: CGPoint) { if sf_read_tap(app, Float(p.x), Float(p.y)) { changed() } }
@@ -1009,6 +1022,7 @@ final class AppModel: ObservableObject {
         case .down: turn(1, line: true)
         case .enter: followCursor()
         case .char("v"): setPaged(!readPaged)
+        case .char("k"): toggleListening()
         case .char("["): zoom(-1)
         case .char("]"): zoom(1)
         case .char(","): step(-1)

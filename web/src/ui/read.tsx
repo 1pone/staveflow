@@ -8,7 +8,7 @@ import { Jump } from './play'
 /** The score alone, for reading it at the piano. A narrow strip keeps what is needed at hand; the
  *  rest of the controls are one tap away. */
 export const Read = ({ model, stage, width }: { model: Model; stage: Stage; width: number }) => {
-  const { play: p, read, readPaged, readSize } = model.state
+  const { play: p, read, readPaged, readSize, listening, midi, devices } = model.state
   const roomy = width >= 600
   return (
     <main className="screen reading">
@@ -31,6 +31,10 @@ export const Read = ({ model, stage, width }: { model: Model; stage: Stage; widt
           <button className="follow" data-id="follow" aria-label={tr('Back to the cursor', '回到游标')} onClick={() => model.followCursor()}>
             <span><Icon name="locate" size={13} />{roomy && tr('Back to the cursor', '回到游标')}</span>
           </button>
+        )}
+        {/* Without a keyboard only to ask the browser for it, and to switch it off again */}
+        {(devices.length > 0 || midi === 'off' || listening) && (
+          <IconButton icon="keys" id="listen" label={tr('Follow my playing', '跟谱')} on={listening} onClick={() => model.toggleListening()} />
         )}
         <IconButton icon={readPaged ? 'book' : 'scroll'} id="paged" onClick={() => model.setPaged(!readPaged)}
           label={readPaged ? tr('Pages; change to scrolling', '翻页，点按改为滚动') : tr('Scrolling; change to pages', '滚动，点按改为翻页')} />

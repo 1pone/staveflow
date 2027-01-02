@@ -333,6 +333,71 @@ fn reading_follows_playback_and_taps_move_it() {
     }
 }
 
+/// 跟谱：打开后游标跟着 MIDI 键盘走，翻页，点过谱面从那里听起；播放和关掉以后不听。
+#[test]
+fn the_cursor_follows_a_midi_keyboard() {
+    let mut t = T::new("listen");
+    const MINUET: [&[u8]; 4] = [
+        &[74, 67, 69, 71, 72],
+        &[74, 67, 67],
+        &[76, 72, 74, 76, 78],
+        &[79, 67, 67],
+    ];
+    fn press(t: &mut T, k: u8) -> u32 {
+        unsafe {
+            sf_midi_message(t.midi, [0x90, k, 90].as_ptr(), 3);
+            sf_midi_message(t.midi, [0x80, k, 0].as_ptr(), 3);
+        }
+        t.play_for(0.3, 0.0);
+        t.state().measure
+    }
+    fn page(t: &T) -> u32 {
+        let mut r = std::mem::MaybeUninit::<SFReading>::uninit();
+        unsafe {
+            assert!(sf_reading(t.app, r.as_mut_ptr()));
+            r.assume_init().page
+        }
+    }
+    unsafe {
+        sf_read_listen(t.app, true);
+        assert!(sf_open(t.app, 2));
+        // 不在全屏谱面里时，弹什么都不动
+        press(&mut t, 74);
+        press(&mut t, 67);
+        assert_eq!(t.state().pos, 0.0);
+        // 一页放不下几小节，很快就要翻
+        assert!(sf_read_layout(t.app, 60.0, 30.0, 8.0, true) > 0.0);
+        let mut pages = vec![];
+        for (m, keys) in MINUET.iter().enumerate() {
+            for &k in *keys {
+                assert_eq!(press(&mut t, k) as usize, m, "{k}");
+            }
+            pages.push(page(&t));
+        }
+        // 每页最后一个音一弹就翻到下一页
+        assert!(pages[0] <= 1 && pages[3] > pages[0], "{pages:?}");
+        // 关掉以后不动，再打开从游标处听起
+        let at = t.state().pos;
+        sf_read_listen(t.app, false);
+        press(&mut t, 72);
+        press(&mut t, 74);
+        assert_eq!(t.state().pos, at);
+        sf_read_listen(t.app, true);
+        // 回到开头，弹的和第一小节一样：就在那里
+        sf_seek(t.app, 0.0);
+        for &k in &MINUET[0][..3] {
+            assert_eq!(press(&mut t, k), 0);
+            assert_eq!(page(&t), 0);
+        }
+        // 播放时由播放说了算
+        sf_play(t.app, true);
+        t.play_for(0.2, 0.0);
+        let at = t.state().pos;
+        press(&mut t, 76);
+        assert!((t.state().pos - at - 0.3).abs() < 0.1);
+    }
+}
+
 #[test]
 fn mute_silences_one_hand() {
     let mut t = T::new("mute");

@@ -1,5 +1,5 @@
 //! 量跟谱准不准。follow real LIST.tsv | follow lib FILE…
-use staveflow::{follow::*, library::load_file, score::*, sheet::Sheet};
+use staveflow::{follow::Listener, library::load_file, reader::Reader, score::*, sheet::Sheet};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
@@ -26,7 +26,8 @@ struct Hit(f64, u8, usize, u8);
 enum Help {
     None,
     Tap,
-    Range,
+    /// 自己翻到那一页
+    Look,
 }
 
 /// 从谱子合成一遍演奏，每小节一组
@@ -226,7 +227,7 @@ fn piece(sc: Score) -> Piece {
     let sheet = Sheet::new(&sc, 105.0);
     let line: Vec<usize> = (0..sc.measures.len()).map(|m| sheet.system_of(m)).collect();
     // iPad 竖屏，默认字号
-    let mut rd = staveflow::reader::Reader::new(&sc, (834.0, 1194.0), 8.0, true, 0.0);
+    let mut rd = Reader::new(&sc, PAD, 8.0, true, 0.0);
     let page = sc
         .measures
         .iter()
@@ -251,30 +252,40 @@ fn piece(sc: Score) -> Piece {
     }
 }
 
-fn run(p: &Piece, hits: &[Hit], parts: &[(f64, usize, usize)], help: Help) -> Tally {
-    let mut f = Follower::new(&p.sc);
-    let (mut part, mut page, mut wait) = (0, 0usize, 0);
+const PAD: (f32, f32) = (834.0, 1194.0);
+
+fn run(p: &Piece, hits: &[Hit], parts: &[(f64, usize, usize)], help: Help, paged: bool) -> Tally {
+    let mut r = Reader::new(&p.sc, PAD, 8.0, paged, 0.0);
+    let mut f = Listener::new(&p.sc, 0.0).unwrap();
+    let mut part = 0;
     let mut t = Tally::default();
     let mut begun = hits.first().map_or(0, |h| h.2);
-    let (mut seeking, mut old) = (None::<usize>, f.shown());
+    let (mut seeking, mut old) = (None::<usize>, Some(0));
     for (i, h) in hits.iter().enumerate() {
         while part < parts.len() && parts[part].0 <= h.0 {
-            let (_, a, b) = parts[part];
-            let old = part.checked_sub(1).map(|q| parts[q]);
-            let at = f.step_at(p.sc.measures[a].start);
-            if help == Help::Range && old.is_none_or(|o| (o.1, o.2) != (a, b)) {
-                f.within = at..f.steps.partition_point(|s| s.measure < b);
-                f.place(at);
-            }
-            if help == Help::Tap && old.is_none_or(|o| a != o.1 && a != o.2) {
-                f.place(at);
+            let (_, a, _) = parts[part];
+            let before = part.checked_sub(1).map(|q| parts[q]);
+            if before.is_none_or(|o| a != o.1 && a != o.2) {
+                let at = p.sc.measures[a].start as f64;
+                if help == Help::Tap {
+                    f.place(at);
+                    r.follow();
+                    r.update(h.0, at);
+                }
+                while paged && help == Help::Look && r.page() != p.page[a] {
+                    r.turn(if p.page[a] > r.page() { 1 } else { -1 }, false);
+                }
             }
             part += 1;
         }
         let c = std::time::Instant::now();
-        let s = f.note(h.1, h.0).unwrap();
+        let was_page = r.page();
+        // 界面每帧取一次音
+        let (tick, next) = f.hear(h.1, (h.0 * 60.0).ceil() / 60.0, &mut r);
         t.us += c.elapsed().as_secs_f64() * 1e6;
-        let m = f.steps[s].measure;
+        r.lead(h.0, tick as f64, next as f64);
+        let m = p.sc.measure_at(tick);
+        let page = r.page();
         // 小节线附近的音算哪边都行
         let near: Vec<usize> = hits[i.saturating_sub(12)..(i + 12).min(hits.len())]
             .iter()
@@ -313,20 +324,17 @@ fn run(p: &Piece, hits: &[Hit], parts: &[(f64, usize, usize)], help: Help) -> Ta
             (0..=h.2.saturating_sub(begun).min(4))
                 .all(|d| m >= d && h.2 >= d && b[m - d] == b[h.2 - d])
         }) as usize;
-        let was = old.map(|o| f.steps[o].measure);
-        // 顺着弹到下一页马上翻；跳去别的页，连着四个音都在那里才翻
-        if p.page[m] != page {
-            wait += 1;
-            if p.page[m] == page + 1 && was.is_some_and(|w| m == w + 1) || wait >= 4 {
-                page = p.page[m];
-                wait = 0;
-                t.turns += 1;
-                t.bad += near.iter().all(|&q| p.page[q] != page) as usize;
-            }
-        } else {
-            wait = 0;
+        let was = old;
+        // 提前翻过去的，接着就弹到那一页也算对
+        let on = hits[i.saturating_sub(12)..]
+            .iter()
+            .take_while(|q| q.0 < h.0 + 2.0)
+            .any(|q| q.0 > h.0 - 0.12 && p.page[q.2] == page);
+        if page != was_page {
+            t.turns += 1;
+            t.bad += !on as usize;
         }
-        t.page += near.iter().any(|&q| p.page[q] == page) as usize;
+        t.page += on as usize;
         if was.is_some_and(|w| m != w && m != w + 1) && !by1 {
             t.wild += 1;
             if std::env::var("V").is_ok() {
@@ -339,7 +347,7 @@ fn run(p: &Piece, hits: &[Hit], parts: &[(f64, usize, usize)], help: Help) -> Ta
                 );
             }
         }
-        old = Some(s);
+        old = Some(m);
     }
     t
 }
@@ -408,7 +416,7 @@ fn main() {
         a[1..].to_vec()
     };
     let keep = |i: usize| match std::env::var("HALF").as_deref() {
-        Ok("0") => i % 2 == 0,
+        Ok("0") => i.is_multiple_of(2),
         Ok("1") => i % 2 == 1,
         _ => true,
     };
@@ -450,10 +458,9 @@ fn main() {
             Help::None,
         ),
         ("loops, slow, 8% wrong", learn, Help::None),
-        ("  … with a range", learn, Help::Range),
         ("roams, slow, 8%", roam, Help::None),
         ("  … with a tap", roam, Help::Tap),
-        ("  … with a range", roam, Help::Range),
+        ("  … turns there", roam, Help::Look),
         (
             "one hand",
             Way {
@@ -470,16 +477,8 @@ fn main() {
             },
             Help::None,
         ),
-        (
-            "  … with a range",
-            Way {
-                hands: true,
-                ..learn
-            },
-            Help::Range,
-        ),
     ];
-    let ways = &ways[..if real_data { 8 } else { 11 }];
+    let ways = &ways[..if real_data { 7 } else { 9 }];
     let next = std::sync::atomic::AtomicUsize::new(0);
     let all = std::sync::Mutex::new((vec![Tally::default(); ways.len()], 0));
     std::thread::scope(|s| {
@@ -491,7 +490,7 @@ fn main() {
                     if !keep(i) {
                         continue;
                     }
-                    let mut r = Rng(0x9E3779B97F4A7C15 ^ (i as u64 + 1) * 7919);
+                    let mut r = Rng(0x9E3779B97F4A7C15 ^ ((i as u64 + 1) * 7919));
                     let got = if real_data {
                         real(x)
                     } else {
@@ -505,7 +504,13 @@ fn main() {
                     for (name, w, help) in ways {
                         let mut r = Rng(r.0);
                         let (hits, parts) = practise(&bars, *w, &mut r);
-                        let t = run(&p, &hits, &parts, *help);
+                        let t = run(
+                            &p,
+                            &hits,
+                            &parts,
+                            *help,
+                            std::env::var_os("SCROLL").is_none(),
+                        );
                         if std::env::var("EACH").is_ok() {
                             println!(
                                 "{:.1}\t{:.2}\t{}\t{name}\t{x:.90}",

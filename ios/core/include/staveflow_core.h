@@ -312,6 +312,9 @@ void sf_read_turn(SFApp *app, int32_t delta, bool line);
 void sf_read_drag(SFApp *app, float dy);
 void sf_read_release(SFApp *app, float speed);
 void sf_read_follow(SFApp *app);
+// Whether the cursor goes where the user plays, on a MIDI keyboard for example, while the piece
+// does not play by itself. Holds for every piece until it is turned off.
+void sf_read_listen(SFApp *app, bool on);
 // Moves the playing position to the note at this point. False if there is no music.
 bool sf_read_tap(SFApp *app, float x, float y);
 void sf_set_speed(SFApp *app, double speed); // 0.2...2

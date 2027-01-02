@@ -3,6 +3,7 @@
 use crate::audio::{self, Audio, Cmd, Voice};
 use crate::engrave::{self, Engraving, LiveNote, MusicFont, Theme};
 use crate::fetch::Get;
+use crate::follow::Listener;
 use crate::gfx::{Kitty, Mode};
 use crate::keys::{self, BG, DONE, HANDS, Keyboard, LIVE};
 use crate::lang::{self, tr};
@@ -59,6 +60,10 @@ pub struct Player {
     /// 正在全屏读谱
     reading: bool,
     reader: Option<Reader>,
+    /// 跟谱：听用户弹到哪里；弹第一个音时才建
+    listener: Option<Listener>,
+    /// 下一个要弹的音，用户弹过之后才有
+    next: Option<f64>,
 }
 
 impl Player {
@@ -95,6 +100,8 @@ impl Player {
             looped: None,
             reading: false,
             reader: None,
+            listener: None,
+            next: None,
             score,
         };
         (p, ev)
@@ -104,17 +111,40 @@ impl Player {
         self.score.measure_at(self.tm.tick(self.pos + 1e-6) as i64)
     }
 
+    /// 跟谱：用户在时刻 now 弹了 midi，游标移到那里。播放的时候由播放说了算。
+    fn hear(&mut self, midi: u8, now: f64) {
+        let Some(r) = self.reader.as_mut().filter(|_| !self.playing) else {
+            return;
+        };
+        if self.listener.is_none() {
+            self.listener = Listener::new(&self.score, self.tm.tick(self.pos));
+        }
+        if let Some(l) = &mut self.listener {
+            let (at, next) = l.hear(midi, now, r);
+            self.pos = (self.tm.sec(at as f64) + 1e-5).min(self.end);
+            self.next = Some(next as f64);
+        }
+    }
+
+    /// 不再跟了；下次从那时的位置重新听起。
+    fn deafen(&mut self) {
+        self.listener = None;
+        self.next = None;
+    }
+
     /// 用户动了播放位置，全屏的谱面跟过去。
     fn follow(&mut self) {
+        self.deafen();
         if let Some(r) = &mut self.reader {
             r.follow();
         }
     }
 }
 
-/// 全屏读谱的习惯，存成一行，如「page 1.12」。
+/// 全屏读谱的习惯，存成一行，如「page 1.12」，打开跟谱时是「page 1.12 listen」。
 struct Habit {
     paged: bool,
+    listen: bool,
     /// 谱面大小，1 是默认大小
     zoom: f32,
 }
@@ -128,6 +158,7 @@ impl Habit {
         let zoom = s.split_whitespace().nth(1).and_then(|z| z.parse().ok());
         Habit {
             paged: !s.starts_with("scroll"),
+            listen: s.split_whitespace().nth(2) == Some("listen"),
             zoom: zoom.filter(|z| (0.5..=3.0).contains(z)).unwrap_or(1.0),
         }
     }
@@ -136,9 +167,10 @@ impl Habit {
         let home = library::home()?;
         std::fs::create_dir_all(&home)?;
         let mode = if self.paged { "page" } else { "scroll" };
+        let listen = if self.listen { " listen" } else { "" };
         Ok(std::fs::write(
             home.join(Self::FILE),
-            format!("{mode} {}\n", self.zoom),
+            format!("{mode} {}{listen}\n", self.zoom),
         )?)
     }
 }
@@ -1294,6 +1326,7 @@ impl App {
         if let Screen::Play(p) = &mut self.screen {
             p.reading = false;
             p.reader = None;
+            p.deafen();
         }
     }
 
@@ -1324,6 +1357,25 @@ impl App {
             KeyCode::Up => return r.turn(-1, true),
             KeyCode::Down => return r.turn(1, true),
             KeyCode::Enter => return r.follow(),
+            KeyCode::Char('k') => {
+                self.habit.listen = !self.habit.listen;
+                p.deafen();
+                let s = if !self.habit.listen {
+                    tr("No longer following your playing", "已关闭跟谱")
+                } else if self.devices.is_empty() {
+                    tr(
+                        "Will follow your playing once a MIDI keyboard is connected",
+                        "已打开跟谱，接上 MIDI 键盘就能用",
+                    )
+                } else {
+                    tr(
+                        "Following your playing: start at the cursor, or click where you start",
+                        "已打开跟谱：从游标处弹起，或点一下要弹的地方",
+                    )
+                };
+                self.say(s, false);
+                return self.keep_habit();
+            }
             KeyCode::Char('v') => {
                 self.habit.paged = !self.habit.paged;
                 r.set_paged(self.habit.paged);
@@ -1575,6 +1627,11 @@ impl App {
     fn note_on(&mut self, m: u8) {
         *self.down.entry(m).or_default() += 1;
         let now = self.t0.elapsed().as_secs_f64();
+        if let Screen::Play(p) = &mut self.screen
+            && self.habit.listen
+        {
+            p.hear(m, now);
+        }
         if let Screen::Free(f) = &mut self.screen {
             for n in f
                 .notes
@@ -1695,7 +1752,11 @@ impl App {
         if let Screen::Play(p) = &mut self.screen
             && let Some(r) = &mut p.reader
         {
-            r.update(now, p.tm.tick(p.pos + 1e-6));
+            let tick = p.tm.tick(p.pos + 1e-6);
+            match p.next {
+                Some(next) => r.lead(now, tick, next),
+                None => r.update(now, tick),
+            }
         }
     }
 
@@ -2726,7 +2787,10 @@ impl App {
             self.bands.laid = (size, sp);
             r.resize(&p.score, size, sp);
         }
-        r.update(now, tick);
+        match p.next {
+            Some(next) => r.lead(now, tick, next),
+            None => r.update(now, tick),
+        }
         if let Some(mut pm) = Pixmap::new(w, h) {
             r.draw(&self.font, &mut pm, &theme(self.mode));
             self.bands.set(pm);
@@ -2742,6 +2806,10 @@ impl App {
         let mut t = self.play_status(p);
         if !following {
             let s = tr(" Enter: back to the cursor ", " 按回车回到游标 ");
+            t.insert(1, Span::styled(s, Style::new().fg(ACCENT)));
+        }
+        if self.habit.listen && !self.devices.is_empty() {
+            let s = tr(" Following you ", " 跟谱中 ");
             t.insert(1, Span::styled(s, Style::new().fg(ACCENT)));
         }
         if paged {
@@ -2775,6 +2843,7 @@ impl App {
                 ("←→", turn),
                 ("↑↓", line),
                 ("v", mode),
+                ("k", tr("Follow me", "跟谱")),
                 ("[ ]", tr("Size", "大小")),
                 (", .", tr("Measure", "小节")),
                 ("< >", tr("Speed", "速度")),

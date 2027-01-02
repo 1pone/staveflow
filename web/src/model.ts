@@ -60,6 +60,8 @@ export interface State {
   read: ReadInfo
   /** In pages, or as one long strip. */
   readPaged: boolean
+  /** The cursor goes where the user plays. */
+  listening: boolean
   /** Size of the music that was asked for, 1 being usual for the screen. */
   readZoom: number
   /** The size it has: whole pixels, and small enough for a line to fit. */
@@ -154,6 +156,7 @@ export class Model {
       reading: false,
       read: { following: true, page: 0, pages: 0 },
       readPaged: recall('readPaged') !== 'false',
+      listening: recall('listening') === 'true',
       readZoom: Number(recall('readZoom')) || 1,
       readSize: 1,
       free: { base: 48, bpm: 90, metronome: false, sustain: false, hasNotes: false },
@@ -181,6 +184,7 @@ export class Model {
     }
     this.audio.onInterrupt = () => this.setPlaying(false)
     this.audio.onError = (why) => this.say(tr('No sound: ', '无法发声：') + why, true)
+    core.readListen(this.state.listening)
     this.midi.onMessage = (a, b, c) => {
       core.midi(a, b, c)
       this.changed()
@@ -812,6 +816,18 @@ export class Model {
   }
   /** A page or a screenful; `line` only moves the strip by one line. */
   turn(d: number, line = false) { this.core.readTurn(d, line); this.changed() }
+  async toggleListening() {
+    const listening = !this.state.listening
+    remember('listening', listening)
+    this.set({ listening })
+    this.core.readListen(listening)
+    this.changed()
+    if (listening) await this.connectMidi()
+    if (this.state.midi === 'refused') return
+    this.say(!listening ? tr('No longer following your playing', '已关闭跟谱')
+      : this.state.devices.length ? tr('Following your playing: start at the cursor, or click where you start', '已打开跟谱：从游标处弹起，或点一下要弹的地方')
+      : tr('Will follow your playing once a MIDI keyboard is connected', '已打开跟谱，接上 MIDI 键盘就能用'))
+  }
   followCursor() { this.core.readFollow(); this.changed() }
   /** In staff spaces, down is positive. */
   dragSheet(dy: number) { this.core.readDrag(dy); this.changed() }
@@ -976,6 +992,7 @@ export class Model {
       case 'down': this.turn(1, true); break
       case 'enter': this.followCursor(); break
       case 'v': this.setPaged(!this.state.readPaged); break
+      case 'k': this.toggleListening(); break
       case '[': this.zoom(-1); break
       case ']': this.zoom(1); break
       case ',': this.step(-1); break

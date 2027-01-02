@@ -92,6 +92,8 @@ pub struct SFApp {
     down: HashMap<u8, u32>,
     volume: i32,
     metro: bool,
+    /// 全屏读谱时跟着用户弹的走
+    listen: bool,
     header: Vec<SFPrim>,
     places: Vec<SFPlace>,
     live: Vec<SFPrim>,
@@ -147,6 +149,7 @@ impl SFApp {
             down: HashMap::new(),
             volume: 80,
             metro: false,
+            listen: false,
             header: vec![],
             places: vec![],
             live: vec![],
@@ -192,13 +195,17 @@ impl SFApp {
 
     fn note_on(&mut self, m: u8, now: f64) {
         *self.down.entry(m).or_default() += 1;
-        if let Screen::Free(f) = &mut self.screen {
-            f.end(|n| n.midi == m, now);
-            f.notes.push(LiveNote {
-                midi: m,
-                on: now,
-                off: None,
-            });
+        match &mut self.screen {
+            Screen::Free(f) => {
+                f.end(|n| n.midi == m, now);
+                f.notes.push(LiveNote {
+                    midi: m,
+                    on: now,
+                    off: None,
+                });
+            }
+            Screen::Play(p) if self.listen => p.hear(m, now),
+            _ => {}
         }
     }
 
@@ -988,7 +995,20 @@ pub unsafe extern "C" fn sf_read_layout(
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sf_read_close(app: *mut SFApp) {
-    player!(app, p, p.reading = None)
+    player!(app, p, {
+        p.reading = None;
+        p.deafen();
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sf_read_listen(app: *mut SFApp, on: bool) {
+    with!(app, {
+        app.listen = on;
+        if let (false, Screen::Play(p)) = (on, &mut app.screen) {
+            p.deafen();
+        }
+    })
 }
 
 #[unsafe(no_mangle)]

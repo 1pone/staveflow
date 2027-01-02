@@ -59,6 +59,8 @@ pub struct Reader {
     glide: Option<Glide>,
     now: f64,
     tick: f64,
+    /// 游标停在这里时用户自己翻了页，不再替他往后翻
+    stay: Option<f64>,
 }
 
 /// 默认每个线间距多少点，按屏幕宽度取：平板上接近印刷乐谱的大小。
@@ -86,6 +88,7 @@ impl Reader {
             glide: None,
             now: 0.0,
             tick,
+            stay: None,
         };
         r.arrange(sc, size, sp);
         r.show(r.sheet.system_at(tick));
@@ -255,14 +258,56 @@ impl Reader {
 
     /// 每帧一次：现在的时刻和播放位置。
     pub fn update(&mut self, now: f64, tick: f64) {
+        self.show_from(now, tick, tick);
+    }
+
+    /// 游标在 tick，画面要看得见 view。
+    fn show_from(&mut self, now: f64, tick: f64, view: f64) {
         self.now = now;
         if self.glide.is_some_and(|g| now - g.since >= g.time) {
             self.glide = None;
         }
         self.tick = tick;
         if self.following {
-            self.go(self.sheet.system_at(tick));
+            self.go(self.sheet.system_at(view));
         }
+    }
+
+    /// 用户自己在弹时每帧一次：游标在刚弹的音 tick 上，下一个音在 next。一页弹完就翻，
+    /// 不等下一页的第一个音：不翻过去看不到它。
+    pub fn lead(&mut self, now: f64, tick: f64, next: f64) {
+        let page = |t: f64| self.page_of(self.sheet.system_at(t));
+        let turn = self.paged && self.stay != Some(tick) && page(next) == page(tick) + 1;
+        self.show_from(now, tick, if turn { next } else { tick });
+    }
+
+    /// 画面停下来之后，整行看得见的各行。
+    fn whole(&self) -> Range<usize> {
+        if self.paged {
+            return self.pages[self.page].systems.clone();
+        }
+        let all = &self.sheet.systems;
+        let y = |i: usize| self.rest + self.tops[i] - self.offset;
+        let a = (0..all.len()).find(|&i| y(i) + all[i].top >= -0.5);
+        let b = (0..all.len()).rfind(|&i| y(i) + all[i].bottom <= self.size.1 + 0.5);
+        match (a, b) {
+            (Some(a), Some(b)) if a <= b => a..b + 1,
+            _ => 0..0,
+        }
+    }
+
+    /// 看得见的小节。
+    pub fn in_view(&self) -> Range<usize> {
+        let w = self.whole();
+        if w.is_empty() {
+            return 0..0;
+        }
+        let all = &self.sheet.systems;
+        all[w.start].measures.start..all[w.end - 1].measures.end
+    }
+
+    pub fn sees(&self, tick: f64) -> bool {
+        self.whole().contains(&self.sheet.system_at(tick))
     }
 
     /// 移动还没有停下来。
@@ -331,6 +376,7 @@ impl Reader {
                     .min(last),
             );
             self.following = self.pages[self.page].systems.contains(&cursor);
+            self.stay = Some(self.tick);
             return;
         }
         let i = self.nearest(self.offset);

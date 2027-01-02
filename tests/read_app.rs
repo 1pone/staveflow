@@ -5,7 +5,9 @@ use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use ratatui::{Terminal, backend::TestBackend};
-use staveflow::{app::App, audio, gfx::Mode, library::Library, sounds::Sounds};
+use staveflow::{
+    app::App, audio, follow, gfx::Mode, library::Library, midi_in::MidiMsg, sounds::Sounds,
+};
 use std::collections::HashMap;
 use std::io::Read;
 use std::time::{Duration, Instant};
@@ -171,17 +173,18 @@ fn full_screen_reading_in_the_terminal() {
     std::fs::create_dir_all(&home).unwrap();
     // SAFETY: 这个文件只有一个测试，还没有别的线程
     unsafe { std::env::set_var("STAVEFLOW_HOME", &home) };
-    let start = |mode| {
+    let listen = |mode| {
         let au = audio::Audio::start(audio::builtin).unwrap();
         au.send(audio::Cmd::Volume(0.0));
         let lib = Library::open(Some(home.clone())).unwrap();
-        let midi = std::sync::mpsc::channel().1;
+        let (keys, midi) = std::sync::mpsc::channel();
         let mut app = App::new(lib, Sounds::open(&home), au, midi, mode, false);
         app.open(4);
         let term = Terminal::new(TestBackend::new(SIZE.0, SIZE.1)).unwrap();
         let screen = Screen::default();
-        Run { app, term, screen }
+        (Run { app, term, screen }, keys)
     };
+    let start = |mode| listen(mode).0;
 
     // 字符显示做不了，直接说明
     let mut r = start(Mode::Text);
@@ -294,5 +297,30 @@ fn full_screen_reading_in_the_terminal() {
     assert!(saved.starts_with("scroll 1.2"), "{saved}");
     let mut r = start(Mode::Kitty);
     assert!(!r.key(KeyCode::Char('f')).contains("Page"));
+
+    // 跟谱：打开后弹下一小节的音，游标就过去；关掉就不动；下次还开着
+    let (mut r, keys) = listen(Mode::Kitty);
+    keys.send(MidiMsg::Devices(vec!["Piano".into()])).unwrap();
+    r.key(KeyCode::Char('f'));
+    let play = |r: &mut Run| {
+        let sc = &Library::open(None).unwrap().items[4].score;
+        for s in follow::steps(sc).iter().filter(|s| s.measure < 2) {
+            let all = s.hands[0] | s.hands[1];
+            for k in (0..128).filter(|k| all >> k & 1 == 1) {
+                keys.send(MidiMsg::On(k, 80)).unwrap();
+                keys.send(MidiMsg::Off(k)).unwrap();
+            }
+            r.frame();
+            std::thread::sleep(Duration::from_millis(80));
+        }
+        r.settle()
+    };
+    assert!(play(&mut r).contains("Measure 1/77"));
+    let head = r.key(KeyCode::Char('k'));
+    assert!(head.contains("Following you"), "{head}");
+    assert!(play(&mut r).contains("Measure 2/77"));
+    let saved = std::fs::read_to_string(home.join("reading")).unwrap();
+    assert!(saved.ends_with(" listen\n"), "{saved}");
+    assert!(!r.key(KeyCode::Char('k')).contains("Following you"));
     std::fs::remove_dir_all(&home).unwrap();
 }

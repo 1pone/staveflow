@@ -5,6 +5,7 @@ use crate::ffi::{SFBlock, SFPrim, SFSystem};
 use staveflow::{
     audio::{self, Cmd},
     engrave::Engraving,
+    follow::Listener,
     keys::{self, Keyboard},
     reader::Reader,
     score::{Score, TimeMap},
@@ -63,6 +64,10 @@ pub struct Player {
     /// 拖动中；值为拖动前是否在播放
     scrub: Option<bool>,
     pub reading: Option<Reading>,
+    /// 跟谱：听用户弹到哪里；弹第一个音时才建
+    listener: Option<Listener>,
+    /// 下一个要弹的音，用户弹过之后才有
+    next: Option<f64>,
     last: f64,
     link: Link,
 }
@@ -113,6 +118,8 @@ impl Player {
             looped: None,
             scrub: None,
             reading: None,
+            listener: None,
+            next: None,
             last: 0.0,
             score,
             link,
@@ -133,6 +140,7 @@ impl Player {
             return;
         }
         self.playing = on;
+        self.deafen();
         if on {
             self.follow();
             if self.pos >= self.end - 0.01 {
@@ -152,6 +160,7 @@ impl Player {
             0.0
         };
         self.follow();
+        self.deafen();
         if self.scrub.is_none() {
             self.transport([Cmd::Seek(self.pos)]);
         }
@@ -254,8 +263,34 @@ impl Player {
     pub fn update(&mut self, host: f64, latency: f64) {
         self.advance(host, latency);
         if let Some(r) = &mut self.reading {
-            r.reader.update(host, self.tm.tick(self.pos));
+            let tick = self.tm.tick(self.pos);
+            match self.next {
+                Some(next) => r.reader.lead(host, tick, next),
+                None => r.reader.update(host, tick),
+            }
         }
+    }
+
+    /// 跟谱：用户在时刻 now 弹了 midi，游标移到那里。播放的时候由播放说了算。
+    pub fn hear(&mut self, midi: u8, now: f64) {
+        let Some(r) = self.reading.as_mut().filter(|_| !self.playing) else {
+            return;
+        };
+        if self.listener.is_none() {
+            self.listener = Listener::new(&self.score, self.tm.tick(self.pos));
+        }
+        if let Some(l) = &mut self.listener {
+            let (at, next) = l.hear(midi, now, &mut r.reader);
+            // 多一点点，换回 tick 时不会差一丝落在这个音前面
+            self.pos = (self.tm.sec(at as f64) + 1e-5).min(self.end);
+            self.next = Some(next as f64);
+        }
+    }
+
+    /// 不再跟了；下次从那时的位置重新听起。
+    pub fn deafen(&mut self) {
+        self.listener = None;
+        self.next = None;
     }
 
     fn advance(&mut self, host: f64, latency: f64) {
@@ -274,6 +309,7 @@ impl Player {
         };
         if !playing && real >= self.end - 0.05 {
             self.playing = false;
+            self.deafen();
             self.pos = self.end;
             return;
         }
