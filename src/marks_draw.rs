@@ -467,7 +467,7 @@ pub(crate) fn draw(
     ottavas: &mut [Ottava],
 ) -> Vec<f32> {
     let rows = spots.last().map_or(0, |s| s.row) + 1;
-    if sc.notes.iter().all(|n| n.marks.is_none()) && sc.dynamics.is_empty() {
+    if sc.notes.iter().all(|n| n.marks.is_none()) && sc.dynamics.blank() {
         return vec![0.0; rows];
     }
     let bass = |row: usize| spots[spots.partition_point(|s| s.row < row)].bass_y;
@@ -752,9 +752,20 @@ pub(crate) fn draw(
         bottom = bottom.max(a.bottom + 0.5);
     }
     let gaps = pen.sky.gaps(rows, bass);
-    let limit = bass(0) + 12.0;
+    // 踏板在最低的音下面还要占一行
+    let limit = bass(0)
+        + if sc.dynamics.pedals.is_empty() {
+            12.0
+        } else {
+            15.0
+        };
     let e = pen.e;
-    e.top = e.top.min(top.max(-8.0));
+    // 标题在最高的音上面也要占一行
+    e.top = e.top.min(top.max(if sc.dynamics.says.is_empty() {
+        -8.0
+    } else {
+        -10.0
+    }));
     e.bottom = e.bottom.max(bottom.min(limit));
     gaps
 }

@@ -3,6 +3,7 @@
 //! 整首曲子排成一条无限长的横幅，坐标单位是「线间距」(space)；绘制时按播放位置横向平移。
 //! 每个小节内部匀速，小节之间的宽度按最密的音符决定，所以滚动既平稳又不会挤在一起。
 
+use crate::dynamics_draw::BOLD;
 use crate::marks_draw::{self, arpeggio_room};
 use crate::score::*;
 use crate::sheet::{extent, glyph_extent};
@@ -1628,6 +1629,8 @@ impl MusicFont {
             (0xE520, 0xE53D),
             (0xE566, 0xE568),
             (0xE56C, 0xE56D),
+            (0xE650, 0xE650),
+            (0xE655, 0xE655),
             (0xE880, 0xE889),
             (0xEAA4, 0xEAA4),
             (0xEAA9, 0xEAA9),
@@ -1655,14 +1658,20 @@ impl MusicFont {
                 }
             }
         }
-        // cresc. 一类的文字用另一个字体，一个 em 也是 1000
-        let text = ttf_parser::Face::parse(include_bytes!("../assets/font/Edwin-Italic.otf"), 0)
-            .expect("built-in font is corrupt");
-        for ch in (0x21..=0x7E).chain(0xC0..=0xFF).filter_map(char::from_u32) {
-            if let Some(id) = text.glyph_index(ch) {
-                let mut b = Outline(PathBuilder::new());
-                text.outline_glyph(id, &mut b);
-                glyphs.extend(b.0.finish().map(|p| (ch, p)));
+        // cresc. 一类的文字用另外的字体，一个 em 也是 1000
+        let fonts: [(&[u8], u32); 2] = [
+            (include_bytes!("../assets/font/Edwin-Italic.otf"), 0),
+            (include_bytes!("../assets/font/Edwin-Bold.otf"), BOLD),
+        ];
+        for (data, face) in fonts {
+            let text = ttf_parser::Face::parse(data, 0).expect("built-in font is corrupt");
+            for c in (0x21..=0x7E).chain(0xC0..=0xFF) {
+                let id = char::from_u32(c).and_then(|c| text.glyph_index(c));
+                if let (Some(id), Some(ch)) = (id, char::from_u32(c + face)) {
+                    let mut b = Outline(PathBuilder::new());
+                    text.outline_glyph(id, &mut b);
+                    glyphs.extend(b.0.finish().map(|p| (ch, p)));
+                }
             }
         }
         MusicFont {

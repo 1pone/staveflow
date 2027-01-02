@@ -159,8 +159,8 @@ fn signs_words_and_wedges_are_drawn() {
             prims.iter().filter(wedge).count(),
         ]
     };
-    // 9 个力度记号；poco a poco cresc.、più、dim.、sempre 的字母；4 个楔形各两条线
-    let want = [9, 15 + 3 + 4 + 6, 8];
+    // 9 个力度记号；poco a poco cresc.、più、dim.、e dolce、sempre 的字母；4 个楔形各两条线
+    let want = [9, 15 + 3 + 4 + 6 + 6, 8];
     assert_eq!(count(Engraving::new(&s).prims()), want);
     assert_eq!(count(&Sheet::new(&s, 300.0).prims), want);
     // 分行之后，跨行的楔形断成几段

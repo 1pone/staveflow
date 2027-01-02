@@ -90,13 +90,16 @@ final class MusicFont {
     static let brace: UInt32 = 0xE000
     /// The wavy line of an arpeggio. It lies flat in the font and stands upright in scores.
     static let arpeggio: UInt32 = 0xEAA9
+    /// Bold letters are this far above their characters.
+    static let bold: UInt32 = 0xF000
     /// The glyphs the engine uses; the index into this list is the index into the atlas.
     static let codes: [UInt32] = [
         0xE000...0xE000, 0xE050...0xE062, 0xE080...0xE089, 0xE0A2...0xE0A4, 0xE1E7...0xE1E7,
         0xE240...0xE249, 0xE260...0xE264, 0xE4A0...0xE4A5, 0xE4A8...0xE4A9, 0xE4AC...0xE4AD,
         0xE4C0...0xE4C1, 0xE4E3...0xE4EA, 0xE510...0xE510, 0xE520...0xE53D, 0xE566...0xE568, 0xE56C...0xE56D,
+        0xE650...0xE650, 0xE655...0xE655,
         0xE880...0xE889, 0xEAA4...0xEAA4, arpeggio...arpeggio, 0xED10...0xED15,
-        0x21...0x7E, 0xC0...0xFF,
+        0x21...0x7E, 0xC0...0xFF, bold + 0x21...bold + 0x7E, bold + 0xC0...bold + 0xFF,
     ].flatMap { (r: ClosedRange<UInt32>) in Array(r) }
     static let index = Dictionary(uniqueKeysWithValues: codes.enumerated().map { ($1, UInt32($0)) })
 
@@ -111,9 +114,10 @@ final class MusicFont {
             return CTFontCreateWithGraphicsFont(CGFont(CGDataProvider(data: data)!)!, 4, nil, nil)
         }
         let music = font { sf_font_data($0) }, text = font { sf_text_font_data($0) }
+        let heading = font { sf_bold_font_data($0) }
         paths = Self.codes.map { code in
-            let font = code < 0x100 ? text : music
-            var ch = [UniChar(code)], g = [CGGlyph(0)]
+            let font = code < 0x100 ? text : code >= Self.bold ? heading : music
+            var ch = [UniChar(code >= Self.bold ? code - Self.bold : code)], g = [CGGlyph(0)]
             guard CTFontGetGlyphsForCharacters(font, &ch, &g, 1) else { return CGMutablePath() }
             var t = code == Self.arpeggio
                 ? CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: 0.48, ty: 0) : .identity
