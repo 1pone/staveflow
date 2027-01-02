@@ -752,20 +752,17 @@ pub(crate) fn draw(
         bottom = bottom.max(a.bottom + 0.5);
     }
     let gaps = pen.sky.gaps(rows, bass);
-    // 踏板在最低的音下面还要占一行
+    // 踏板和字在最低的音下面还要占一行
+    let words = !sc.dynamics.says.is_empty();
     let limit = bass(0)
-        + if sc.dynamics.pedals.is_empty() {
-            12.0
-        } else {
-            16.5
+        + match (sc.dynamics.pedals.is_empty(), words) {
+            (false, _) => 16.5,
+            (_, true) => 14.0,
+            _ => 12.0,
         };
     let e = pen.e;
     // 标题在最高的音上面也要占一行
-    e.top = e.top.min(top.max(if sc.dynamics.says.is_empty() {
-        -8.0
-    } else {
-        -12.0
-    }));
+    e.top = e.top.min(top.max(if words { -14.0 } else { -8.0 }));
     e.bottom = e.bottom.max(bottom.min(limit));
     gaps
 }

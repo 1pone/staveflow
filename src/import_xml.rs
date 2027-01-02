@@ -652,7 +652,8 @@ fn loudness(e: Node) -> Vec<Kind> {
                 let t = d.text().unwrap_or("");
                 let bold = d.attribute("font-weight") == Some("bold");
                 let title = bold || tempo && d.attribute("font-style") != Some("italic");
-                if let Some(w) = dynamics::words(t, beside) {
+                let loud = dynamics::words(t, beside);
+                if let Some(w) = loud.filter(|_| !bold || dynamics::title_is_loud(t)) {
                     runs.extend(w);
                 } else if !jump && d.attribute("print-object") != Some("no") {
                     says.extend(dynamics::say(t).map(|s| Kind::Say(s, title)));

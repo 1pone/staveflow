@@ -227,6 +227,8 @@ fn plain(text: &str) -> String {
                 '“' | '”' | '„' => out.push('"'),
                 '‐'..='—' => out.push('-'),
                 '…' => out.push_str("..."),
+                // Tempo 1º
+                'º' | '°' => out.push('o'),
                 'œ' => out.push_str("oe"),
                 'Œ' => out.push_str("Oe"),
                 c => out.push(c),
@@ -248,16 +250,8 @@ pub fn say(text: &str) -> Option<String> {
     let t = t.trim_matches([' ', '=']).to_string();
     // 反复已经展开，跳转的说明会让人看错
     let low = split(&t).join(" ");
-    let jump = [
-        "d c",
-        "d s",
-        "da capo",
-        "dal segno",
-        "to coda",
-        "al coda",
-        "al fine",
-    ];
-    let jump = low == "fine"
+    let jump = ["d c", "d s", "da capo", "dal segno", "to coda", "al coda"];
+    let jump = ["fine", "al fine"].contains(&&low[..])
         || jump
             .iter()
             .any(|j| format!(" {low} ").contains(&format!(" {j} ")));
@@ -265,6 +259,12 @@ pub fn say(text: &str) -> Option<String> {
     let fits =
         t.chars().all(drawn) && t.chars().any(char::is_alphabetic) && t.chars().count() <= 90;
     (fits && !jump).then_some(t)
+}
+
+/// 粗体的标题里只认力度字母和 cresc. 一类的词：Piano agitato 不是叫人弹得轻。
+pub(crate) fn title_is_loud(text: &str) -> bool {
+    let low = text.to_lowercase();
+    has(&low, &GROW) || has(&low, &FADE) || soft(&low) || text.split_whitespace().any(is_sign)
 }
 
 /// 两头按编号配成一条，给每条一个不重复的编号。raw：(小节, 小节开头, 项)。

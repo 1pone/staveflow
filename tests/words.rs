@@ -98,6 +98,8 @@ fn what_cannot_be_shown_is_left_out() {
         ("(ben  marcato)", "(ben marcato)"),
         ("cœur’s", "coeur's"),
         ("con anima", "con anima"),
+        ("Tempo 1º", "Tempo 1o"),
+        ("sempre stretto sin al fine", "sempre stretto sin al fine"),
         ("fine", "fine"),
     ] {
         let want = (t != "fine").then(|| want.to_string());
@@ -150,6 +152,15 @@ fn everything_is_drawn_and_nothing_collides() {
             assert!(w[1].2 != w[0].2 || w[1].1 >= w[0].1 + width, "{w:?}");
         }
     }
+}
+
+/// 标题里的 piano 不是力度，cresc. 是。
+#[test]
+fn a_heading_is_not_about_loudness() {
+    let xml = include_str!("data/words.musicxml");
+    let read = |t: &str| parse(&xml.replace(">Lento<", &format!(">{t}<"))).unwrap();
+    assert!(read("Piano agitato").dynamics.is_empty());
+    assert!(!read("Allegro e cresc.").dynamics.is_empty());
 }
 
 /// 很窄的时候，长标题缩小到一行里。
