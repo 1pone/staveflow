@@ -17,6 +17,9 @@ enum Palette {
     static let bright = [rgb(106, 216, 255), rgb(255, 190, 96)]
     static let done = [rgb(64, 122, 156), rgb(158, 112, 62)]
     static let live = rgb(134, 226, 122)
+    /// Behind the next note, and wrong notes (src/reader.rs)
+    static let next = rgb(255, 232, 60, 84.0 / 255)
+    static let wrong = rgb(255, 72, 72)
     static let laneWhite = rgb(24, 27, 35)
     static let laneBlack = rgb(19, 21, 28)
     static let laneC = rgb(38, 43, 56)
@@ -333,7 +336,7 @@ final class Renderer {
     func render(_ f: ReadFrame, to target: MTLTexture,
                 present: ((MTLCommandBuffer) -> Void)? = nil) -> MTLCommandBuffer? {
         prepareGlyphs(space: f.space, brace: CGFloat(piece?.bass_y ?? 9) + 4)
-        reserve(4096)
+        reserve(4096 + f.reading.slip_count * MemoryLayout<SFPrim>.stride)
         return encode(target, Palette.staffBackground, present) { e in
             guard Int(f.size.width) <= target.width, Int(f.size.height) <= target.height else { return }
             e.setViewport(MTLViewport(originX: 0, originY: 0, width: f.size.width,
@@ -598,11 +601,21 @@ final class Renderer {
 
     private func drawSheet(_ f: ReadFrame, _ e: MTLRenderCommandEncoder) {
         let v = SIMD2(Float(f.size.width), Float(f.size.height)), sp = f.space, r = f.reading
+        var quads: [Quad] = []
+        if r.ahead {
+            quads.append(Self.box(CGFloat(r.ahead_left) * sp, CGFloat(r.ahead_top) * sp,
+                                  CGFloat(r.ahead_right - r.ahead_left) * sp,
+                                  CGFloat(r.ahead_bottom - r.ahead_top) * sp, Palette.next, radius: 0.4 * sp))
+        }
         if r.cursor {
             let x = CGFloat(r.cursor_x) * sp, w = max(0.16 * sp, 1)
-            draw(quads: [Self.box(x - w / 2, CGFloat(r.cursor_top) * sp, w,
-                                  CGFloat(r.cursor_bottom - r.cursor_top) * sp, Palette.playhead)], viewport: v, e)
+            // The eye belongs on the next note
+            var color = Palette.playhead
+            if r.ahead { color.w = 0.45 }
+            quads.append(Self.box(x - w / 2, CGFloat(r.cursor_top) * sp, w,
+                                  CGFloat(r.cursor_bottom - r.cursor_top) * sp, color))
         }
+        draw(quads: quads, viewport: v, e)
         guard let sheet, let glyphs else { return }
         // Played notes turn back to ink: this is for reading
         var u = StaffUniforms(viewport: v, sp: Float(sp), tick: Float(f.tick), done0: Palette.ink, done1: Palette.ink)
@@ -616,6 +629,14 @@ final class Renderer {
             e.setVertexBytes(&u, length: MemoryLayout.size(ofValue: u), index: 1)
             e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4,
                              instanceCount: Int(s.count), baseInstance: Int(s.first))
+        }
+        let slips = UnsafeBufferPointer(start: r.slips, count: r.slip_count).map(Self.indexed)
+        if bind(slips, e) {
+            u.origin = .zero
+            (u.ink, u.staff) = (Palette.wrong, Palette.wrong)
+            e.setVertexBytes(&u, length: MemoryLayout.size(ofValue: u), index: 1)
+            e.setRenderPipelineState(staffPipe)
+            e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: slips.count)
         }
     }
 }

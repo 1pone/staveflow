@@ -16,6 +16,9 @@ const palette = {
   bright: [rgb(106, 216, 255), rgb(255, 190, 96)],
   done: [rgb(64, 122, 156), rgb(158, 112, 62)],
   live: rgb(134, 226, 122),
+  // Behind the next note, and wrong notes (src/reader.rs)
+  next: rgb(255, 232, 60, 84 / 255),
+  wrong: rgb(255, 72, 72),
   laneWhite: rgb(24, 27, 35),
   laneBlack: rgb(19, 21, 28),
   laneC: rgb(38, 43, 56),
@@ -352,17 +355,22 @@ export class Renderer {
 
   renderSheet(f: ReadFrame) {
     const { gl } = this
-    const { space: sp, reading: { cursor, places } } = f
+    const { space: sp, reading: { cursor, places, ahead, slips } } = f
     this.prepareGlyphs(sp, (this.piece?.bassY ?? 9) + 4)
     gl.viewport(0, 0, f.width, f.height)
     gl.disable(gl.SCISSOR_TEST)
     gl.clearColor(...palette.staffBackground)
     gl.clear(gl.COLOR_BUFFER_BIT)
     this.useTexture(this.glyphs!)
-    if (cursor) {
+    if (cursor || ahead) {
       const q = this.back, w = Math.max(0.16 * sp, 1)
       q.clear()
-      q.box(cursor.x * sp - w / 2, cursor.top * sp, w, (cursor.bottom - cursor.top) * sp, palette.playhead)
+      if (ahead) q.box(ahead.left * sp, ahead.top * sp, (ahead.right - ahead.left) * sp, (ahead.bottom - ahead.top) * sp, palette.next, 0.4 * sp)
+      if (cursor) {
+        // The eye belongs on the next note
+        const [r, g, b] = palette.playhead
+        q.box(cursor.x * sp - w / 2, cursor.top * sp, w, (cursor.bottom - cursor.top) * sp, [r, g, b, ahead ? 0.45 : 1])
+      }
       q.upload()
       gl.useProgram(this.quadProgram.program)
       gl.uniform2f(this.quadProgram.at('viewport'), f.width, f.height)
@@ -379,6 +387,13 @@ export class Renderer {
     for (const { system, x, y } of places) {
       gl.uniform2f(p.at('origin'), Math.round(x * sp), Math.round(y * sp))
       this.sheet.draw(this.systems[system * 2], this.systems[system * 2 + 1])
+    }
+    if (slips.length) {
+      gl.uniform2f(p.at('origin'), 0, 0)
+      gl.uniform4fv(p.at('staffColor'), palette.wrong)
+      gl.uniform4fv(p.at('ink'), palette.wrong)
+      this.live.upload(this.indexed(slips), gl.DYNAMIC_DRAW)
+      this.live.draw()
     }
   }
 

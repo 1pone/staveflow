@@ -632,6 +632,25 @@ ${row('scores/bach/suites/one.mxl', 'Suite, Op. 2 No. 9', '组曲', 'Bach', '巴
     await p.getByText('MIDI connected: Piano One').waitFor()
     const bars = [[74, 67, 69, 71, 72], [74, 67, 67], [76, 72, 74, 76, 78], [79, 67, 67], [72, 74, 72, 71, 69]]
     for (const [i, notes] of bars.entries()) assert.equal(await play(...notes), i)
+    // The next note stands out, and a wrong one is marked in red
+    const colours = () => p.evaluate(() => {
+      const { stage } = window.staveflow, { gl, layout: l } = stage
+      stage.draw(performance.now())
+      const d = new Uint8Array(l.width * l.height * 4)
+      gl.readPixels(0, 0, l.width, l.height, gl.RGBA, gl.UNSIGNED_BYTE, d)
+      let next = 0, wrong = 0
+      for (let i = 0; i < d.length; i += 4) {
+        const [r, g, b] = [d[i], d[i + 1], d[i + 2]]
+        if (r > 70 && g > 70 && r < 130 && r - b > 30 && g - b > 25) next++
+        if (r > 230 && g < 90 && b < 90) wrong++
+      }
+      return { next, wrong }
+    })
+    const before = await colours()
+    assert.ok(before.next > 500 && before.wrong === 0, JSON.stringify(before))
+    await play(75)
+    assert.ok((await colours()).wrong > 20)
+    await p.screenshot({ path: new URL('./out/wrong.png', import.meta.url).pathname })
     // A bar once more, after a wrong note
     await p.waitForTimeout(700)
     await play(...bars[3].slice(0, 2), 61)

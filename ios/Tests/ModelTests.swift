@@ -297,6 +297,13 @@ final class ModelTests: XCTestCase {
             eventually("bar \(i)") { model.play.measure == i }
         }
         XCTAssertGreaterThan(model.read.page, 0, "the pages were turned")
+        // The next note stands out; a wrong note is marked
+        var r = SFReading()
+        XCTAssertTrue(sf_reading(model.app, &r))
+        XCTAssertTrue(r.ahead && r.slip_count == 0)
+        play([68])
+        XCTAssertTrue(sf_reading(model.app, &r))
+        XCTAssertGreaterThan(r.slip_count, 0)
         // How the switch looks, from the smallest screen to an iPad
         for width in [320, 375, 834] {
             let host = UIHostingController(rootView: ReadView(model: model))

@@ -228,3 +228,98 @@ fn the_strip_scrolls_along() {
 fn a_score_without_notes_is_left_alone() {
     assert!(Listener::new(&Score::default(), 0.0).is_none());
 }
+
+impl Desk {
+    /// 显示着的错音：本来该弹的时刻、弹的键
+    fn slips(&self) -> Vec<(i64, u8)> {
+        let seen = self.r.slips.iter().filter(|s| s.sure);
+        seen.map(|s| (s.tick, s.midi)).collect()
+    }
+}
+
+#[test]
+fn a_wrong_note_is_marked_where_it_belongs_until_it_is_played_right() {
+    let mut d = Desk::new("Minuet", PAD, true);
+    d.bars(0..1, 3);
+    let bar = d.bar(1);
+    d.strike(&bar[0], 3);
+    assert!(d.slips().is_empty());
+    // 该弹 G 的时候碰了旁边的升 G，接着弹对
+    d.key(68);
+    d.now += 0.25;
+    assert_eq!(d.slips(), [(bar[1].tick, 68)]);
+    let s = &d.r.slips[0];
+    assert_eq!((s.staff, s.y, s.alter, s.aside), (0, 3.0, Some(1), true));
+    d.strike(&bar[1], 3);
+    // 和弦里多按的音算在这个和弦上
+    d.strike(&bar[2], 3);
+    d.bars(2..3, 3);
+    let bar = d.bar(3);
+    d.strike(&bar[0], 3);
+    d.now -= 0.22;
+    d.key(85);
+    d.now += 0.25;
+    assert_eq!(d.slips()[1], (bar[0].tick, 85));
+    assert!(!d.r.slip_prims().is_empty());
+    // 往下弹，标记都留着
+    d.strike(&bar[1], 3);
+    d.strike(&bar[2], 3);
+    assert_eq!(d.slips().len(), 2);
+    // 停一下从第二小节重来，弹到哪里擦到哪里
+    d.now += 0.8;
+    d.bars(1..2, 3);
+    assert_eq!(d.slips().len(), 1);
+    d.bars(2..4, 3);
+    assert!(d.slips().is_empty(), "{:?}", d.slips());
+}
+
+#[test]
+fn right_notes_are_not_marked_also_after_a_leap() {
+    for title in ["Minuet", "Nocturne", "Entertainer"] {
+        let mut d = Desk::new(title, PAD, true);
+        for s in d.steps() {
+            d.strike(&s, 3);
+            assert!(d.slips().is_empty(), "{title} {:?}", d.slips());
+        }
+    }
+    // 跳到别处重来：认出来以后，前面没对上的那几个音不算错，最多剩下一个
+    let mut d = Desk::new("Nocturne", PAD, true);
+    for m in [3, 9, 6, 12, 7] {
+        d.bars(m - 2..m + 2, 3);
+        assert_eq!(d.measure(), m + 1);
+        d.now += 1.0;
+    }
+    assert!(d.slips().len() <= 1, "{:?}", d.r.slips);
+}
+
+#[test]
+fn the_next_note_is_shown_also_on_the_next_page_and_for_one_hand() {
+    let mut d = Desk::new("Minuet", (834.0, 400.0), true);
+    assert!(d.r.ahead().is_none(), "还没弹");
+    let steps = d.steps();
+    let mut turned = 0;
+    for w in steps.windows(2).take(60) {
+        let page = d.r.page();
+        d.strike(&w[0], 3);
+        d.r.lead(d.now + 1.0, d.at.0 as f64, d.at.1 as f64);
+        assert_eq!(d.at.1, w[1].tick);
+        let [left, top, right, bottom] = d.r.ahead().expect("下一个音总看得见");
+        assert!(right > left && bottom > top);
+        match d.r.cursor() {
+            Some(c) if d.r.page() == page => assert!(left > c.0 || top > c.1),
+            _ => turned += 1,
+        }
+    }
+    assert!(turned > 0);
+    // 只弹左手时，指的是左手的下一个音
+    let mut d = Desk::new("Minuet", PAD, true);
+    let left: Vec<Step> = d.steps().into_iter().filter(|s| s.hands[1] != 0).collect();
+    for (i, w) in left.windows(2).take(12).enumerate() {
+        d.strike(&w[0], 2);
+        // 弹两下才知道只有左手
+        assert!(i < 2 || d.at == (w[0].tick, w[1].tick), "{i}");
+    }
+    // 乐曲自己播放时不指
+    d.r.update(d.now, 0.0);
+    assert!(d.r.ahead().is_none());
+}

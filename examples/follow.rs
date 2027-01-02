@@ -18,9 +18,9 @@ impl Rng {
         (0..6).map(|_| self.f()).sum::<f64>() / 3.0 - 1.0
     }
 }
-/// 弹的一个音：时刻、键、真正所在的小节、手（不知道是 2）
+/// 弹的一个音：时刻、键、真正所在的小节、手（不知道是 2）、该弹的音在谱上的时刻、是不是弹错了
 #[derive(Clone, Copy)]
-struct Hit(f64, u8, usize, u8);
+struct Hit(f64, u8, usize, u8, i64, bool);
 /// 用户帮忙：不帮、去别处时点一下谱面、划定练习范围
 #[derive(Clone, Copy, PartialEq)]
 enum Help {
@@ -46,6 +46,8 @@ fn synth(sc: &Score, r: &mut Rng) -> Vec<Vec<Hit>> {
             p.midi,
             m,
             p.hand,
+            p.start,
+            false,
         ));
     }
     out
@@ -124,10 +126,10 @@ fn practise(bars: &[Vec<Hit>], w: Way, r: &mut Rng) -> (Vec<Hit>, Vec<(f64, usiz
                 let k = (h.1 as i32 + [-2, -1, 1, 2, -1, 1, -12, 12, 3, -4][r.n(10)]).clamp(21, 108)
                     as u8;
                 if x < 0.5 {
-                    out.push(Hit(t, k, h.2, h.3));
+                    out.push(Hit(t, k, h.2, h.3, h.4, true));
                 } else if x < 0.75 {
                     out.push(h_at(h, t));
-                    out.push(Hit(t + 0.03, k, h.2, h.3));
+                    out.push(Hit(t + 0.03, k, h.2, h.3, h.4, true));
                 } // 其余是漏掉
                 if r.f() < w.fix && fixes < 200 {
                     fixes += 1;
@@ -151,7 +153,7 @@ fn practise(bars: &[Vec<Hit>], w: Way, r: &mut Rng) -> (Vec<Hit>, Vec<(f64, usiz
     (out, parts)
 }
 fn h_at(h: Hit, t: f64) -> Hit {
-    Hit(t, h.1, h.2, h.3)
+    Hit(t, h.1, h.2, h.3, h.4, false)
 }
 
 #[derive(Default, Clone)]
@@ -169,6 +171,8 @@ struct Tally {
     bad: usize,
     page: usize,
     us: f64,
+    /// 弹错的音；其中标出来的、当场就标的、标对地方的；弹对却标了的、后来撤掉的
+    slips: [usize; 7],
 }
 impl Tally {
     fn add(&mut self, o: &Tally) {
@@ -185,6 +189,9 @@ impl Tally {
         self.bad += o.bad;
         self.page += o.page;
         self.us += o.us;
+        for (a, b) in self.slips.iter_mut().zip(o.slips) {
+            *a += b;
+        }
     }
     fn say(&mut self, name: &str) {
         self.waits.sort();
@@ -213,6 +220,16 @@ impl Tally {
             self.turns,
             self.bad,
             self.bad as f64 / n * 1000.0
+        );
+        let [all, seen, once, place, wrong, gone, lost] = self.slips.map(|x| x as f64);
+        println!(
+            "  slips {all}: marked {:.1}% (at once {:.1}%, right place {:.1}%) | right notes marked {:.2}/1000, for long {:.2}/1000 | marks lost {:.1}%",
+            seen / all.max(1.0) * 100.0,
+            once / seen.max(1.0) * 100.0,
+            place / seen.max(1.0) * 100.0,
+            wrong / (n - all).max(1.0) * 1000.0,
+            (wrong - gone) / (n - all).max(1.0) * 1000.0,
+            lost / seen.max(1.0) * 100.0,
         );
     }
 }
@@ -261,7 +278,9 @@ fn run(p: &Piece, hits: &[Hit], parts: &[(f64, usize, usize)], help: Help, paged
     let mut t = Tally::default();
     let mut begun = hits.first().map_or(0, |h| h.2);
     let (mut seeking, mut old) = (None::<usize>, Some(0));
+    let mut marked = vec![0u8; hits.len()];
     for (i, h) in hits.iter().enumerate() {
+        t.slips[0] += h.5 as usize;
         while part < parts.len() && parts[part].0 <= h.0 {
             let (_, a, _) = parts[part];
             let before = part.checked_sub(1).map(|q| parts[q]);
@@ -284,6 +303,26 @@ fn run(p: &Piece, hits: &[Hit], parts: &[(f64, usize, usize)], help: Help, paged
         let (tick, next) = f.hear(h.1, (h.0 * 60.0).ceil() / 60.0, &mut r);
         t.us += c.elapsed().as_secs_f64() * 1e6;
         r.lead(h.0, tick as f64, next as f64);
+        for s in r.slips.iter().filter(|s| s.sure) {
+            let k = s.count as usize - 1;
+            if marked[k] == 0 {
+                marked[k] = 1;
+                if hits[k].5 {
+                    t.slips[1] += 1;
+                    t.slips[2] += (k == i) as usize;
+                    t.slips[3] += (s.tick == hits[k].4) as usize;
+                } else {
+                    t.slips[4] += 1;
+                }
+            }
+        }
+        // 几个音之内撤掉的，只是闪了一下
+        for k in i.saturating_sub(8)..i {
+            if marked[k] == 1 && !r.slips.iter().any(|s| s.count as usize == k + 1) {
+                marked[k] = 2;
+                t.slips[5 + hits[k].5 as usize] += 1;
+            }
+        }
         let m = p.sc.measure_at(tick);
         let page = r.page();
         // 小节线附近的音算哪边都行
@@ -398,7 +437,7 @@ fn real(line: &str) -> Option<(Piece, Vec<Vec<Hit>>)> {
         }
         let s = sec + (t - at) as f64 * tempo[i].1 / 1e6 / tpb.as_int() as f64;
         let m = (db.partition_point(|d| *d <= s + 0.04) + pick).saturating_sub(1);
-        out[m].push(Hit(s, k, m, 2));
+        out[m].push(Hit(s, k, m, 2, 0, false));
     }
     Some((piece(sc), out))
 }

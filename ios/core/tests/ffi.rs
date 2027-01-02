@@ -351,12 +351,15 @@ fn the_cursor_follows_a_midi_keyboard() {
         t.play_for(0.3, 0.0);
         t.state().measure
     }
-    fn page(t: &T) -> u32 {
-        let mut r = std::mem::MaybeUninit::<SFReading>::uninit();
+    fn reading(t: &T) -> SFReading {
+        let mut r = std::mem::MaybeUninit::uninit();
         unsafe {
             assert!(sf_reading(t.app, r.as_mut_ptr()));
-            r.assume_init().page
+            r.assume_init()
         }
+    }
+    fn page(t: &T) -> u32 {
+        reading(t).page
     }
     unsafe {
         sf_read_listen(t.app, true);
@@ -389,6 +392,20 @@ fn the_cursor_follows_a_midi_keyboard() {
             assert_eq!(press(&mut t, k), 0);
             assert_eq!(page(&t), 0);
         }
+        // 弹错了有标记，也指出下一个音；点到别处标记还在，关掉就清掉
+        let r = reading(&t);
+        assert!(r.ahead && r.ahead_right > r.ahead_left && r.slip_count == 0);
+        press(&mut t, 73);
+        let r = reading(&t);
+        let marks = std::slice::from_raw_parts(r.slips, r.slip_count);
+        assert!(marks.iter().any(|p| p.flags & 16 == 0 && p.x1 > r.cursor_x));
+        sf_seek(t.app, 0.0);
+        t.play_for(0.1, 0.0);
+        let r = reading(&t);
+        assert!(!r.ahead && r.slip_count == marks.len());
+        sf_read_listen(t.app, false);
+        assert_eq!(reading(&t).slip_count, 0);
+        sf_read_listen(t.app, true);
         // 播放时由播放说了算
         sf_play(t.app, true);
         t.play_for(0.2, 0.0);

@@ -1359,6 +1359,7 @@ impl App {
             KeyCode::Enter => return r.follow(),
             KeyCode::Char('k') => {
                 self.habit.listen = !self.habit.listen;
+                r.slips.clear();
                 p.deafen();
                 let s = if !self.habit.listen {
                     tr("No longer following your playing", "已关闭跟谱")

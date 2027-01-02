@@ -3,7 +3,7 @@
 //! 画面大小用像素，其余都以线间距为单位。各版本的界面只要把手势和按键转成这里的调用，再按
 //! places() 把每一行画出来；时间由界面提供，单位是秒。
 
-use crate::engrave::{Canvas, MusicFont, Theme};
+use crate::engrave::{self, Canvas, HEAD_W, MusicFont, Prim, Shape2, Theme};
 use crate::score::Score;
 use crate::sheet::Sheet;
 use std::ops::Range;
@@ -29,6 +29,31 @@ pub struct Place {
 struct Page {
     systems: Range<usize>,
     ys: Vec<f32>,
+}
+
+/// 下一个要弹的音后面的荧光色，和弹错的音的颜色。
+pub const NEXT: [u8; 4] = [255, 232, 60, 84];
+pub const WRONG: [u8; 3] = [255, 72, 72];
+/// 指出下一个音的时候，游标退到后面去，只剩这么浓。
+pub const QUIET: f32 = 0.45;
+
+/// 弹错的一个音。
+#[derive(Clone, Debug)]
+pub struct Slip {
+    /// 本来要弹的音在哪里
+    pub tick: i64,
+    pub midi: u8,
+    pub staff: u8,
+    /// 离这行谱表最上线多远
+    pub y: f32,
+    pub alter: Option<i32>,
+    /// 谱上的音在同一个位置，写到它右边
+    pub aside: bool,
+    /// 是第几个弹的音；当时认为从第几个音起没有跳过
+    pub count: u32,
+    pub since: u32,
+    /// 确实是弹错，不是跳到别处去弹了；确定了才显示
+    pub sure: bool,
 }
 
 /// 正在进行的移动。
@@ -61,6 +86,10 @@ pub struct Reader {
     tick: f64,
     /// 游标停在这里时用户自己翻了页，不再替他往后翻
     stay: Option<f64>,
+    /// 用户在弹时，下一个要弹的音
+    next: Option<f64>,
+    /// 弹错的音，在同一处重新弹过才擦掉
+    pub slips: Vec<Slip>,
 }
 
 /// 默认每个线间距多少点，按屏幕宽度取：平板上接近印刷乐谱的大小。
@@ -89,6 +118,8 @@ impl Reader {
             now: 0.0,
             tick,
             stay: None,
+            next: None,
+            slips: vec![],
         };
         r.arrange(sc, size, sp);
         r.show(r.sheet.system_at(tick));
@@ -258,6 +289,7 @@ impl Reader {
 
     /// 每帧一次：现在的时刻和播放位置。
     pub fn update(&mut self, now: f64, tick: f64) {
+        self.next = None;
         self.show_from(now, tick, tick);
     }
 
@@ -278,6 +310,7 @@ impl Reader {
     pub fn lead(&mut self, now: f64, tick: f64, next: f64) {
         let page = |t: f64| self.page_of(self.sheet.system_at(t));
         let turn = self.paged && self.stay != Some(tick) && page(next) == page(tick) + 1;
+        self.next = (next > tick).then_some(next);
         self.show_from(now, tick, if turn { next } else { tick });
     }
 
@@ -474,6 +507,54 @@ impl Reader {
         ))
     }
 
+    /// 下一个要弹的音占的范围：左、上、右、下；不在画面上时没有。
+    pub fn ahead(&self) -> Option<[f32; 4]> {
+        let next = self.next?;
+        let i = self.sheet.system_at(next);
+        let p = self.places().into_iter().rfind(|p| p.system == i)?;
+        let s = &self.sheet.systems[i];
+        let x = self.sheet.x_at(next);
+        let mut b = [x - HEAD_W / 2.0, -1.5, x + HEAD_W / 2.0, s.bass_y + 5.5];
+        for q in &self.sheet.prims[s.prims.clone()] {
+            if let (Shape2::Glyph(c, x, y, _), Some(t)) = (&q.s, q.tint)
+                && t.start as f64 == next
+                && engrave::is_head(*c)
+            {
+                b = [
+                    b[0].min(*x),
+                    b[1].min(y - 1.0),
+                    b[2].max(x + HEAD_W),
+                    b[3].max(y + 1.0),
+                ];
+            }
+        }
+        Some([p.x + b[0] - 0.4, p.y + b[1], p.x + b[2] + 0.4, p.y + b[3]])
+    }
+
+    /// 弹错的音，坐标从画面左上角算起；加线标为 faint。
+    pub fn slip_prims(&self) -> Vec<Prim> {
+        let places = self.places();
+        let mut out = vec![];
+        for s in self.slips.iter().filter(|s| s.sure) {
+            let i = self.sheet.system_at(s.tick as f64);
+            let Some(p) = places.iter().rfind(|p| p.system == i) else {
+                continue;
+            };
+            let top = p.y
+                + if s.staff == 1 {
+                    self.sheet.systems[i].bass_y
+                } else {
+                    0.0
+                };
+            let mut x = p.x + self.sheet.x_at(s.tick as f64);
+            if s.aside {
+                x += HEAD_W + 0.1 + if s.alter.is_some() { 1.0 } else { 0.0 };
+            }
+            engrave::loose_head(x, top, s.y, s.alter, &mut out);
+        }
+        out
+    }
+
     /// 终端版用：画出整个画面。
     pub fn draw(&self, font: &MusicFont, pm: &mut Pixmap, th: &Theme) {
         match th.bg {
@@ -491,9 +572,16 @@ impl Reader {
             w,
             h,
         };
+        let ahead = self.ahead();
+        if let Some([x0, a, x1, b]) = ahead {
+            c.wash(x0 * sp, a * sp, (x1 - x0) * sp, (b - a) * sp, NEXT);
+        }
         if let Some((x, a, b)) = self.cursor() {
             let t = (0.16 * sp).max(1.0);
-            c.rect(x * sp - t / 2.0, a * sp, t, (b - a) * sp, th.playhead);
+            let [r, g, bl] = th.playhead;
+            let strong = if ahead.is_some() { QUIET } else { 1.0 };
+            let col = [r, g, bl, (strong * 255.0) as u8];
+            c.wash(x * sp - t / 2.0, a * sp, t, (b - a) * sp, col);
         }
         for p in self.places() {
             c.dy = (p.y * sp).round();
@@ -508,6 +596,10 @@ impl Reader {
                 };
                 c.prim(prim, (p.x * sp).round(), col);
             }
+        }
+        c.dy = 0.0;
+        for p in self.slip_prims() {
+            c.prim(&p, 0.0, WRONG);
         }
     }
 }

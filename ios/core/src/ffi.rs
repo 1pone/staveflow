@@ -102,6 +102,13 @@ pub struct SFReading {
     pub cursor: bool,
     pub following: bool,
     pub paged: bool,
+    pub ahead: bool,
+    pub ahead_left: f32,
+    pub ahead_top: f32,
+    pub ahead_right: f32,
+    pub ahead_bottom: f32,
+    pub slips: *const SFPrim,
+    pub slip_count: usize,
 }
 
 #[repr(C)]
