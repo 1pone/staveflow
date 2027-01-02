@@ -293,6 +293,10 @@ typedef struct {
     bool cursor; // it is in sight
     bool following;
     bool paged;
+    bool ahead; // the next note to play is in sight; only while it follows the player
+    float ahead_left, ahead_top, ahead_right, ahead_bottom;
+    const SFPrim *slips; // wrong notes, from the top left; valid until the next call
+    size_t slip_count;
 } SFReading;
 
 // A comfortable staff space for a view that is `width` points wide, in points.
@@ -313,7 +317,8 @@ void sf_read_drag(SFApp *app, float dy);
 void sf_read_release(SFApp *app, float speed);
 void sf_read_follow(SFApp *app);
 // Whether the cursor goes where the user plays, on a MIDI keyboard for example, while the piece
-// does not play by itself. Holds for every piece until it is turned off.
+// does not play by itself. Wrong notes are marked until they are played again. Holds for every
+// piece until it is turned off, which also removes the marks.
 void sf_read_listen(SFApp *app, bool on);
 // Moves the playing position to the note at this point. False if there is no music.
 bool sf_read_tap(SFApp *app, float x, float y);

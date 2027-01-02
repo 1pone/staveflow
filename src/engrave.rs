@@ -13,7 +13,7 @@ use tiny_skia::{
     Transform,
 };
 
-const HEAD_W: f32 = 1.18;
+pub(crate) const HEAD_W: f32 = 1.18;
 
 pub mod sym {
     pub const BLACK: char = '\u{E0A4}';
@@ -1525,6 +1525,39 @@ pub fn live_prims(notes: &[LiveNote], now: f64) -> Vec<Prim> {
     v
 }
 
+/// 谱面以外加写的一个音头，中心在 x；top 是谱表最上线，y 从那里算起。
+pub(crate) fn loose_head(x: f32, top: f32, y: f32, alter: Option<i32>, out: &mut Vec<Prim>) {
+    let mut push = |s, faint| {
+        out.push(Prim {
+            x: x - 2.0,
+            x1: x + 2.0,
+            s,
+            tint: None,
+            faint,
+        })
+    };
+    let above = (1..).map(|l| -l as f32).take_while(|l| *l >= y - 0.1);
+    let below = (5..).map(|l| l as f32).take_while(|l| *l <= y + 0.1);
+    for l in above.chain(below) {
+        let l = top + l;
+        push(Shape2::Line(x - 0.95, l, x + 0.95, l, 0.14), true);
+    }
+    push(
+        Shape2::Glyph(sym::BLACK, x - HEAD_W / 2.0, top + y, 1.0),
+        false,
+    );
+    if let Some(a) = alter {
+        push(
+            Shape2::Glyph(accidental_glyph(a), x - 1.8, top + y, 1.0),
+            false,
+        );
+    }
+}
+
+pub(crate) fn is_head(c: char) -> bool {
+    matches!(c, sym::BLACK | sym::HALF | sym::WHOLE)
+}
+
 /// 自由演奏：不猜节奏，只按时间先后把弹过的音写到大谱表上。
 pub fn draw_live(
     font: &MusicFont,
@@ -1751,6 +1784,15 @@ impl<'a> Canvas<'a> {
     pub fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, c: [u8; 3]) {
         if let Some(r) = Rect::from_xywh(x, y, w, h) {
             self.pm.fill_rect(r, &paint(c), Transform::identity(), None);
+        }
+    }
+
+    /// 半透明的矩形。
+    pub fn wash(&mut self, x: f32, y: f32, w: f32, h: f32, c: [u8; 4]) {
+        if let Some(r) = Rect::from_xywh(x, y, w, h) {
+            let mut p = paint([c[0], c[1], c[2]]);
+            p.set_color_rgba8(c[0], c[1], c[2], c[3]);
+            self.pm.fill_rect(r, &p, Transform::identity(), None);
         }
     }
 

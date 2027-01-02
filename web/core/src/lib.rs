@@ -480,6 +480,13 @@ pub unsafe extern "C" fn web_reading(w: &mut Web) -> *const f64 {
         r.page_count.into(),
         flag(r.cursor),
         flag(r.following),
+        flag(r.ahead),
+        r.ahead_left.into(),
+        r.ahead_top.into(),
+        r.ahead_right.into(),
+        r.ahead_bottom.into(),
+        r.slips as usize as f64,
+        r.slip_count as f64,
     ])
 }
 

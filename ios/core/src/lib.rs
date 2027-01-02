@@ -96,6 +96,7 @@ pub struct SFApp {
     listen: bool,
     header: Vec<SFPrim>,
     places: Vec<SFPlace>,
+    slips: Vec<SFPrim>,
     live: Vec<SFPrim>,
     rising: Vec<SFBlock>,
     #[cfg(feature = "native")]
@@ -152,6 +153,7 @@ impl SFApp {
             listen: false,
             header: vec![],
             places: vec![],
+            slips: vec![],
             live: vec![],
             rising: vec![],
             #[cfg(feature = "native")]
@@ -1007,6 +1009,9 @@ pub unsafe extern "C" fn sf_read_listen(app: *mut SFApp, on: bool) {
         app.listen = on;
         if let (false, Screen::Play(p)) = (on, &mut app.screen) {
             p.deafen();
+            if let Some(r) = &mut p.reading {
+                r.reader.slips.clear();
+            }
         }
     })
 }
@@ -1049,6 +1054,9 @@ pub unsafe extern "C" fn sf_reading(app: *mut SFApp, out: *mut SFReading) -> boo
                 y: p.y,
             })
             .collect();
+        app.slips = r.slip_prims().iter().map(SFPrim::from).collect();
+        let ahead = r.ahead();
+        let [left, above, right, below] = ahead.unwrap_or_default();
         let cursor = r.cursor();
         let (x, top, bottom) = cursor.unwrap_or_default();
         let s = SFReading {
@@ -1062,6 +1070,13 @@ pub unsafe extern "C" fn sf_reading(app: *mut SFApp, out: *mut SFReading) -> boo
             cursor: cursor.is_some(),
             following: r.following,
             paged: r.paged,
+            ahead: ahead.is_some(),
+            ahead_left: left,
+            ahead_top: above,
+            ahead_right: right,
+            ahead_bottom: below,
+            slips: app.slips.as_ptr(),
+            slip_count: app.slips.len(),
         };
         unsafe { put(out, s) };
         true

@@ -74,6 +74,10 @@ export interface Reading {
   pages: number
   /** It keeps to the playing position. */
   following: boolean
+  /** Where the next note to play is, while it follows the player. */
+  ahead: { left: number; top: number; right: number; bottom: number } | null
+  /** Wrong notes, from the top left. */
+  slips: Uint8Array<ArrayBuffer>
 }
 
 export interface Item {
@@ -329,12 +333,13 @@ export class Core {
   }
 
   reading(): Reading | null {
-    const v = this.nums(this.f.web_reading(this.web), 9)
+    const v = this.nums(this.f.web_reading(this.web), 16)
     if (!v) return null
     const b = this.copy(v[0], v[1] * 12).buffer, system = new Uint32Array(b), at = new Float32Array(b)
     return {
       places: Array.from({ length: v[1] }, (_, i) => ({ system: system[i * 3], x: at[i * 3 + 1], y: at[i * 3 + 2] })),
       cursor: v[7] ? { x: v[2], top: v[3], bottom: v[4] } : null, page: v[5], pages: v[6], following: !!v[8],
+      ahead: v[9] ? { left: v[10], top: v[11], right: v[12], bottom: v[13] } : null, slips: this.copy(v[14], v[15] * PRIM),
     }
   }
 
